@@ -112,8 +112,8 @@ TOOL_SPECS = [
     {"name": "secret_use",
      "description": ("Use a stored secret server-side: open a URL in your browser and type the secret into a field. "
                      "The value is never returned to you - only whether it worked."),
-     "args": {"name": "string, secret name", "url": "string", "selector": "string, CSS selector of the field",
-              "submit": "bool, default true"}},
+     "args": {"name": "string, secret name", "url": "string, optional - omit to type into the page already open",
+              "selector": "string, CSS selector of the field", "submit": "bool, default true"}},
     {"name": "competitor_watch",
      "description": ("Watch peer YouTube channels (no paid API): latest videos, views, upload dates and title patterns. "
                      "Use it for 'what is working for channels like ours'."),
@@ -650,7 +650,7 @@ def secret_list(ctx: ToolContext) -> dict:
     return {"secrets": ctx.vault.list()}
 
 
-def secret_use(ctx: ToolContext, name: str, url: str, selector: str, submit: bool = True) -> dict:
+def secret_use(ctx: ToolContext, name: str, url: str = "", selector: str = "", submit: bool = True) -> dict:
     if ctx.vault is None:
         raise ToolError("vault is not configured")
     result = ctx.vault.use_in_form(name, _browser_for(ctx), url, selector, submit)

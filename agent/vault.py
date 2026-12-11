@@ -141,9 +141,12 @@ class Vault:
         """Type the secret into a page field. The value never leaves this function."""
         value = self._value(name)
         try:
-            page = browser.open(url)
+            if url and url.strip() not in ("-", "current"):
+                page = browser.open(url)
+            else:
+                page = {"title": "", "url": ""}
             browser.type(selector, value, submit=submit)
-            result = {"used": name, "site": url.split("/")[2] if "//" in url else url,
+            result = {"used": name, "site": (url.split("/")[2] if "//" in url else (url or "current page")),
                       "page": page.get("title", ""), "url": page.get("url", ""), "submitted": bool(submit)}
             self._mark_used(name)
             self._audit(name, "use", result["site"])
