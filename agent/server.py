@@ -280,7 +280,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/sync":
             from . import sync as _sync
             return self._json({"store_repo": self.app.cfg.store_repo,
-                               "restore": self.sync_info,
+                               "restore": self.app.sync_info,
                                "dirty": _sync.DIRTY.is_set()})
         if path == "/api/telegram":
             return self._json(self.app.telegram_info())
