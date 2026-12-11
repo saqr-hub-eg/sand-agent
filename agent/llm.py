@@ -20,7 +20,23 @@ RETRY_CODES = {402, 408, 409, 425, 429, 500, 502, 503, 504}
 MAX_ATTEMPTS = int(os.environ.get("LLM_MAX_ATTEMPTS", "2") or 2)
 
 
+def _audit_outbound(url: str, payload: dict, kind: str = "llm") -> None:
+    """Opt-in forensic dump of every outbound model request (PRIVACY_AUDIT_DIR)."""
+    out_dir = os.environ.get("PRIVACY_AUDIT_DIR", "").strip()
+    if not out_dir:
+        return
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        host = url.split("/")[2] if "//" in url else url
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "kind": kind, "host": host, "payload": payload}
+        with open(os.path.join(out_dir, "model-requests.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 def _post_json(url: str, payload: dict, headers: dict, timeout: int = 120) -> dict:
+    _audit_outbound(url, payload)
     body = json.dumps(payload).encode("utf-8")
     last_error = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):

@@ -16,6 +16,15 @@ API = "https://api.telegram.org/bot{token}/{method}"
 MAX_TEXT = 3900
 
 
+def _scrub(text: str, token: str = "") -> str:
+    """Never let a bot token reach a log line."""
+    import re as _re
+    out = str(text)
+    if token:
+        out = out.replace(token, "***")
+    return _re.sub(r"bot\d{6,}:[A-Za-z0-9_-]{20,}", "bot***", out)
+
+
 class TelegramBot:
     def __init__(self, cfg: Config, app):
         self.cfg = cfg
@@ -238,11 +247,11 @@ class TelegramBot:
                         continue
                     threading.Thread(target=self._safe_handle, args=(msg,), daemon=True).start()
             except Exception as exc:
-                print(f"[telegram] loop error: {exc}")
+                print(f"[telegram] loop error: {_scrub(exc, self.token)}")
                 time.sleep(5)
 
     def _safe_handle(self, msg: dict) -> None:
         try:
             self.handle(msg)
         except Exception as exc:
-            print(f"[telegram] handler error: {exc}")
+            print(f"[telegram] handler error: {_scrub(exc, self.token)}")

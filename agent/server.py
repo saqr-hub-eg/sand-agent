@@ -501,7 +501,7 @@ def serve(cfg: Config) -> int:
     httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     httpd.daemon_threads = True
     print(f"[server] listening on 0.0.0.0:{port}  provider={app.llm.name} model={getattr(app.llm, 'model', '')}")
-    print(f"[server] web link: /?k={app.token}")
+    print(f"[server] web link ready (token hidden): /?k={app.token[:3]}...{app.token[-2:]}")
     app.start_telegram()
     try:
         httpd.serve_forever()

@@ -133,6 +133,11 @@ def gemini_tts(text: str, out_path: str, api_key: str, model: str = GEMINI_TTS_M
     }
     url = ("https://generativelanguage.googleapis.com/v1beta/models/"
            + model + ":generateContent?key=" + api_key)
+    try:
+        from .llm import _audit_outbound
+        _audit_outbound(url, body, kind="tts")
+    except Exception:
+        pass
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=180) as resp:
