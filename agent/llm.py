@@ -137,13 +137,14 @@ class OpenAICompatLLM(BaseLLM):
     supports_vision = True
 
     def __init__(self, base_url: str, api_key: str = "", model: str = "", temperature: float = 0.25,
-                 label: str = ""):
+                 label: str = "", extra_body: dict | None = None):
         if not base_url:
             raise LLMError("LLM_BASE_URL is empty for an openai-compatible provider")
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
         self.temperature = temperature
+        self.extra_body = dict(extra_body or {})
         if label:
             self.name = label
 
@@ -155,6 +156,7 @@ class OpenAICompatLLM(BaseLLM):
         payload = {"model": self.model, "temperature": temperature,
                    "messages": [{"role": "system", "content": system},
                                 {"role": "user", "content": content}]}
+        payload.update(getattr(self, "extra_body", {}) or {})
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         data = _post_json(f"{self.base_url}/chat/completions", payload, headers)
         try:
@@ -269,3 +271,73 @@ def probe(llm) -> dict:
     text = llm.chat("You are a health check.", [{"role": "user", "content": "Reply with the single word: OK"}], 0.0)
     return {"provider": llm.name, "model": getattr(llm, "model", ""), "reply": text.strip()[:80],
             "seconds": round(time.time() - started, 2)}
+
+
+class RouterLLM(BaseLLM):
+    """Ordered free-only chain. Fail-closed: a 402 (payment required) stops everything.
+
+    - every entry is an explicitly configured free model (OpenRouter entries must end in :free)
+    - a 402 never falls through to another provider
+    - a 429 (rate limit) may move to the next free provider, and if none is left the task fails
+    """
+
+    def __init__(self, entries: list):
+        self.entries = entries
+        self.name = "router"
+        self.supports_vision = False
+        self.last_used = ""
+
+    @property
+    def model(self) -> str:
+        return self.entries[0]["model"] if self.entries else ""
+
+    def describe(self) -> dict:
+        return {"chain": [{"provider": e["name"], "model": e["model"], "policy": e.get("policy", "")}
+                          for e in self.entries],
+                "fail_closed_on": "402 payment_required",
+                "last_used": self.last_used}
+
+    def chat(self, system: str, messages: list, temperature: float | None = None) -> str:
+        errors = []
+        for entry in self.entries:
+            llm = entry["llm"]
+            try:
+                out = llm.chat(system, messages, temperature)
+                self.last_used = f"{entry['name']}:{entry['model']}"
+                return out
+            except LLMError as exc:
+                text = str(exc)
+                errors.append(f"{entry['name']}: {text[:160]}")
+                if "402" in text or "payment" in text.lower() or "insufficient" in text.lower():
+                    raise LLMError("المزود طلب فلوس (402). مش بنكمل على موديل مدفوع: " + "; ".join(errors)) from None
+                continue
+            except Exception as exc:
+                errors.append(f"{entry['name']}: {type(exc).__name__}")
+                continue
+        raise LLMError("كل المزودين المجانيين غير متاحين دلوقتي: " + "; ".join(errors))
+
+
+def build_router(providers: dict) -> RouterLLM:
+    """providers: {"groq": {"key":..., "model":...}, "openrouter": {...}, "cerebras": {...}}"""
+    entries = []
+    groq = providers.get("groq") or {}
+    if groq.get("key"):
+        entries.append({"name": "groq", "model": groq["model"], "policy": "free tier, no training opt-in",
+                        "llm": OpenAICompatLLM("https://api.groq.com/openai/v1", groq["key"],
+                                               groq["model"], 0.3, label="groq")})
+    orouter = providers.get("openrouter") or {}
+    if orouter.get("key") and str(orouter.get("model", "")).endswith(":free"):
+        entries.append({"name": "openrouter", "model": orouter["model"],
+                        "policy": "model pinned :free, allow_fallbacks=false, data_collection=deny",
+                        "llm": OpenAICompatLLM("https://openrouter.ai/api/v1", orouter["key"],
+                                               orouter["model"], 0.3, label="openrouter",
+                                               extra_body={"provider": {"allow_fallbacks": False,
+                                                                        "data_collection": "deny"}})})
+    cerebras = providers.get("cerebras") or {}
+    if cerebras.get("key"):
+        entries.append({"name": "cerebras", "model": cerebras["model"], "policy": "free credits, no paid upgrade",
+                        "llm": OpenAICompatLLM("https://api.cerebras.ai/v1", cerebras["key"],
+                                               cerebras["model"], 0.3, label="cerebras")})
+    if not entries:
+        raise LLMError("no free provider configured")
+    return RouterLLM(entries)

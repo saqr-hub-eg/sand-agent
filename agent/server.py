@@ -131,24 +131,75 @@ class App:
             return "started"
 
     def _strong_llm(self):
-        """Stronger model for tool tasks, read from the vault (Groq / OpenRouter / Cerebras)."""
+        """Free-only router for tool tasks: keys come from the vault, never from the model."""
         try:
-            from .llm import OpenAICompatLLM
-            for name, base, model in (
-                ("GROQ_API_KEY", "https://api.groq.com/openai/v1", os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")),
-                ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1", os.environ.get("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3.1:free")),
-                ("CEREBRAS_API_KEY", "https://api.cerebras.ai/v1", os.environ.get("CEREBRAS_MODEL", "llama-3.3-70b")),
-            ):
+            from .llm import build_router
+            keys = {}
+            for name in ("GROQ_API_KEY", "OPENROUTER_API_KEY", "CEREBRAS_API_KEY"):
                 try:
-                    key = (self.vault.fill_value(name) or "").strip()
+                    keys[name] = (self.vault.fill_value(name) or "").strip()
                 except Exception:
-                    key = ""
-                if key:
-                    print(f"[llm] strong model -> {model}")
-                    return OpenAICompatLLM(base, key, model, self.cfg.llm_temperature, label=name.lower())
+                    keys[name] = ""
+            router = build_router({
+                "groq": {"key": keys.get("GROQ_API_KEY", ""),
+                         "model": os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")},
+                "openrouter": {"key": keys.get("OPENROUTER_API_KEY", ""),
+                               "model": os.environ.get("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3.1:free")},
+                "cerebras": {"key": keys.get("CEREBRAS_API_KEY", ""),
+                             "model": os.environ.get("CEREBRAS_MODEL", "llama-3.3-70b")},
+            })
+            print(f"[llm] router ready: {[e['name'] for e in router.entries]}")
+            return router
         except Exception as exc:
-            print(f"[llm] strong model unavailable: {type(exc).__name__}: {exc}")
-        return None
+            print(f"[llm] router unavailable, staying on {self.llm.name}: {type(exc).__name__}: {exc}")
+            return None
+
+    def verify_router(self) -> dict:
+        """Prove on the live server which free providers are configured, and that none can bill."""
+        import json as _json
+        import urllib.request as _u
+        out = {"task_router": (self.agent_llm.describe() if hasattr(self.agent_llm, "describe") else {}),
+               "chat_model": {"provider": self.llm.name, "model": getattr(self.llm, "model", "")},
+               "checks": {}}
+        try:
+            key = (self.vault.fill_value("OPENROUTER_API_KEY") or "").strip()
+        except Exception:
+            key = ""
+        if key:
+            def _get(url):
+                req = _u.Request(url, headers={"Authorization": "Bearer " + key})
+                with _u.urlopen(req, timeout=20) as r:
+                    return _json.loads(r.read().decode())
+            try:
+                credits = _get("https://openrouter.ai/api/v1/credits")
+                d = credits.get("data") or {}
+                total = d.get("total_credits", 0)
+                used = d.get("total_usage", 0)
+                model = os.environ.get("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3.1:free")
+                pricing = None
+                try:
+                    models = _get("https://openrouter.ai/api/v1/models").get("data") or []
+                    for m in models:
+                        if m.get("id") == model:
+                            pr = m.get("pricing") or {}
+                            pricing = {k: pr.get(k) for k in ("prompt", "completion")}
+                            break
+                except Exception as exc:
+                    pricing = "unavailable: " + type(exc).__name__
+                out["checks"]["openrouter"] = {"model": model, "model_is_free": str(model).endswith(":free"),
+                                               "pricing": pricing, "credits_total": total,
+                                               "credits_used": used,
+                                               "paid_balance": bool(total and float(total) > 0),
+                                               "policy": "allow_fallbacks=false, data_collection=deny"}
+            except Exception as exc:
+                out["checks"]["openrouter"] = {"error": type(exc).__name__ + ": " + str(exc)[:120]}
+        try:
+            reply = self.agent_llm.chat("أجب بكلمة واحدة فقط.", [{"role": "user", "content": "قول: تمام"}], 0.0)
+            out["checks"]["live_call"] = {"reply": (reply or "")[:40],
+                                          "answered_by": getattr(self.agent_llm, "last_used", "")}
+        except Exception as exc:
+            out["checks"]["live_call"] = {"error": type(exc).__name__ + ": " + str(exc)[:200]}
+        return out
 
     def fast_reply(self, chat_id: str, text: str) -> str:
         """One short LLM call for plain conversation (no tool loop)."""
@@ -365,6 +416,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"store_repo": self.app.cfg.store_repo,
                                "restore": self.app.sync_info,
                                "dirty": _sync.DIRTY.is_set()})
+        if path == "/api/router/verify":
+            return self._json(self.app.verify_router())
+        if path == "/api/router":
+            llm = self.app.agent_llm
+            desc = llm.describe() if hasattr(llm, "describe") else {"chain": [
+                {"provider": llm.name, "model": getattr(llm, "model", ""), "policy": "single provider"}]}
+            return self._json({"chat_model": {"provider": self.app.llm.name,
+                                              "model": getattr(self.app.llm, "model", "")},
+                               "task_router": desc})
         if path == "/api/telegram":
             return self._json(self.app.telegram_info())
         if path in ("/camera", "/camera.html"):
