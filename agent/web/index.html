@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>سند — وكيل علي</title>
+<style>
+  :root { --bg:#07111f; --panel:#0e1b2c; --line:#1d3049; --txt:#e8fbff; --dim:#8aa7bd; --acc:#2ee6ff; --gold:#ffd166; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; background:var(--bg); color:var(--txt); font-family: "Segoe UI", Tahoma, system-ui, sans-serif;
+         height:100dvh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:10px; padding:12px 14px; background:linear-gradient(180deg,#0b1829,#07111f);
+           border-bottom:1px solid var(--line); position:sticky; top:0; }
+  header .dot { width:10px; height:10px; border-radius:50%; background:#31d07a; box-shadow:0 0 10px #31d07a; }
+  header h1 { font-size:17px; margin:0; font-weight:700; }
+  header small { color:var(--dim); font-size:11px; }
+  header .sp { flex:1; }
+  header a, header button { color:var(--acc); background:none; border:1px solid var(--line); border-radius:10px;
+      padding:7px 10px; font-size:13px; text-decoration:none; }
+  #log { flex:1; overflow-y:auto; padding:14px 12px 24px; display:flex; flex-direction:column; gap:10px; }
+  .msg { max-width:88%; padding:10px 13px; border-radius:16px; line-height:1.6; font-size:15px; white-space:pre-wrap; word-wrap:break-word; }
+  .me { align-self:flex-start; background:#153a4d; border:1px solid #1f5872; border-bottom-right-radius:4px; }
+  .bot { align-self:flex-end; background:var(--panel); border:1px solid var(--line); border-bottom-left-radius:4px; }
+  .steps { align-self:flex-end; color:var(--dim); font-size:12px; max-width:88%; }
+  .steps div { padding:1px 0; }
+  .steps .err { color:#ff8095; }
+  .arts { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .arts img { max-width:180px; border-radius:10px; border:1px solid var(--line); }
+  .arts a { color:var(--acc); font-size:13px; }
+  footer { border-top:1px solid var(--line); background:#0a1524; padding:8px 10px calc(8px + env(safe-area-inset-bottom));
+           display:flex; gap:8px; align-items:flex-end; }
+  textarea { flex:1; resize:none; min-height:44px; max-height:120px; background:var(--panel); color:var(--txt);
+             border:1px solid var(--line); border-radius:14px; padding:11px 12px; font-size:15px; font-family:inherit; }
+  button.send { background:var(--acc); color:#04222b; border:0; border-radius:14px; padding:0 16px; height:44px; font-weight:800; font-size:15px; }
+  button.icon { background:var(--panel); color:var(--acc); border:1px solid var(--line); border-radius:14px; width:44px; height:44px; font-size:18px; }
+  button.icon.rec { background:#5b1024; color:#ff8095; border-color:#8b1c37; }
+  .hint { color:var(--dim); font-size:11px; padding:0 14px 8px; }
+  .think { color:var(--dim); font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <div>
+    <h1>سند — وكيل علي</h1>
+    <small id="status">بيفتح...</small>
+  </div>
+  <span class="sp"></span>
+  <a href="/camera?k=__TOKEN__">📷 كاميرا</a>
+  <button id="reset">جديد</button>
+</header>
+<div id="log"></div>
+<div class="hint" id="hint">اكتب أو ابعت صوت. سند بيشتغل لوحده بأدوات حقيقية (بحث، متصفح، ملفات، كود).<br>
+<span style="color:#ffb03b">حدود سند: شغل ومحتوى بس — ممنوع كلمات سر أو بيانات بنكية أو أرقام هوية أو كلام شخصي حساس. مفيش أي دفع: كل حاجة على الخطة المجانية.</span></div>
+<footer>
+  <button class="icon" id="mic" title="سجل صوت">🎤</button>
+  <label class="icon" style="display:flex;align-items:center;justify-content:center;cursor:pointer" title="صورة">
+    🖼<input id="img" type="file" accept="image/*" style="display:none">
+  </label>
+  <textarea id="txt" placeholder="اكتب المهمة..."></textarea>
+  <button class="send" id="send">إرسال</button>
+</footer>
+<script>
+const TOKEN = "__TOKEN__";
+const CHAT = "ali";
+const log = document.getElementById('log');
+const statusEl = document.getElementById('status');
+const txt = document.getElementById('txt');
+let busy = false;
+
+function el(cls, text) { const d = document.createElement('div'); d.className = cls; if (text) d.textContent = text; return d; }
+function scroll() { log.scrollTop = log.scrollHeight; }
+function addMe(t) { log.appendChild(el('msg me', t)); scroll(); }
+function addBot(t) { const d = el('msg bot', t); log.appendChild(d); scroll(); return d; }
+function addSteps() { const d = el('steps'); log.appendChild(d); scroll(); return d; }
+
+fetch('/api/status?k=' + encodeURIComponent(TOKEN))
+  .then(r => r.json())
+  .then(s => { statusEl.textContent = (s.provider || '?') + ' · ' + (s.model || '') + (s.vision ? ' · بيشوف' : ''); })
+  .catch(() => { statusEl.textContent = 'مش متصل'; document.getElementById('dot').style.background = '#ff5470'; });
+
+async function send(text) {
+  if (busy || !text.trim()) return;
+  busy = true;
+  addMe(text);
+  txt.value = '';
+  const steps = addSteps();
+  const bot = addBot('...');
+  bot.classList.add('think');
+  try {
+    const resp = await fetch('/api/chat?k=' + encodeURIComponent(TOKEN), {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({text, chat: CHAT})
+    });
+    if (!resp.ok) { bot.textContent = 'خطأ: ' + resp.status; return; }
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+      let idx;
+      while ((idx = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, idx); buf = buf.slice(idx + 2);
+        const ev = (block.match(/^event: (.+)$/m) || [])[1];
+        const dataLine = (block.match(/^data: (.+)$/m) || [])[1];
+        if (!ev || !dataLine) continue;
+        const data = JSON.parse(dataLine);
+        if (ev === 'step') {
+          const line = document.createElement('div');
+          line.textContent = (data.ok ? '🔧 ' : '⚠️ ') + (data.tool || '?') + (data.thought ? ' — ' + data.thought : '');
+          if (!data.ok) line.className = 'err';
+          steps.appendChild(line); scroll();
+        } else if (ev === 'final') {
+          bot.classList.remove('think');
+          bot.textContent = data.reply || '(مفيش رد)';
+          if (data.artifacts && data.artifacts.length) {
+            const wrap = document.createElement('div'); wrap.className = 'arts';
+            for (const a of data.artifacts) {
+              const url = '/api/file?k=' + encodeURIComponent(TOKEN) + '&chat=' + CHAT + '&path=' + encodeURIComponent(a.path);
+              if (a.kind === 'image') { const im = document.createElement('img'); im.src = url; wrap.appendChild(im); }
+              else { const l = document.createElement('a'); l.href = url; l.textContent = '⬇ ' + a.path; l.target = '_blank'; wrap.appendChild(l); }
+            }
+            bot.appendChild(wrap);
+          }
+          scroll();
+        } else if (ev === 'error') {
+          bot.classList.remove('think');
+          bot.textContent = '⚠️ ' + data.message;
+        }
+      }
+    }
+  } catch (e) {
+    bot.classList.remove('think');
+    bot.textContent = '⚠️ ' + e;
+  } finally { busy = false; }
+}
+
+document.getElementById('send').onclick = () => send(txt.value);
+txt.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(txt.value); } });
+document.getElementById('reset').onclick = async () => {
+  await fetch('/api/reset?k=' + encodeURIComponent(TOKEN) + '&chat=' + CHAT, {method: 'POST'});
+  log.innerHTML = ''; addBot('تمام، صفحة جديدة. اطلب اللي انت عايزه.');
+};
+
+document.getElementById('img').onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const fd = new FormData(); fd.append('image', f); fd.append('text', txt.value || 'إيه اللي في الصورة دي؟');
+  addMe('📷 صورة: ' + (txt.value || ''));
+  const bot = addBot('...'); bot.classList.add('think');
+  const r = await fetch('/api/vision?k=' + encodeURIComponent(TOKEN), {method: 'POST', body: fd});
+  const j = await r.json();
+  bot.classList.remove('think'); bot.textContent = j.reply || ('⚠️ ' + (j.error || 'فشل'));
+};
+
+let recorder = null, chunks = [];
+document.getElementById('mic').onclick = async () => {
+  const btn = document.getElementById('mic');
+  if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    recorder = new MediaRecorder(stream);
+    chunks = [];
+    recorder.ondataavailable = e => chunks.push(e.data);
+    recorder.onstop = async () => {
+      btn.classList.remove('rec');
+      stream.getTracks().forEach(t => t.stop());
+      const blob = new Blob(chunks, {type: 'audio/webm'});
+      const fd = new FormData(); fd.append('audio', blob, 'voice.webm'); fd.append('chat', CHAT);
+      addMe('🎤 (رسالة صوتية)');
+      const bot = addBot('...'); bot.classList.add('think');
+      const r = await fetch('/api/voice?k=' + encodeURIComponent(TOKEN), {method: 'POST', body: fd});
+      const j = await r.json();
+      bot.classList.remove('think');
+      if (j.error) { bot.textContent = '⚠️ ' + j.error; return; }
+      bot.textContent = '🗣 ' + j.transcript + '\n\n' + j.reply;
+    };
+    recorder.start();
+    btn.classList.add('rec');
+  } catch (e) { alert('الميكروفون مش متاح: ' + e); }
+};
+addBot('أهلاً يا علي. أنا سند، وكيلك. اطلب أي مهمة: بحث، تصفح، ملفات، كود، مشروع، لعبة، صوت، أو صورة.');
+</script>
+</body>
+</html>

@@ -1,0 +1,460 @@
+"""One process, three faces: web chat, camera call page, Telegram bot."""
+from __future__ import annotations
+
+import base64
+import json
+import mimetypes
+import os
+import re
+import secrets
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from . import privacy, voice
+from .config import Config
+from .memory import Memory
+from .queue import TaskQueue
+from .tool_library import ToolLibrary
+from .vault import Vault
+from .config import TELEGRAM_TOKEN_NAME
+from .vault import VaultError
+from .llm import LLMError, make_llm
+from .loop import AgentLoop
+from .sandbox import Sandbox
+from .tools import ToolContext
+
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+MAX_BODY = 25 * 1024 * 1024
+
+
+class Session:
+    def __init__(self, chat_id: str):
+        self.chat_id = chat_id
+        self.lock = threading.Lock()
+        self.history: list = []          # [{"role": "user"/"assistant", "text": ...}]
+        self.ctx: ToolContext | None = None
+
+
+class App:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.llm = make_llm(cfg)
+        self.token = os.environ.get("WEB_TOKEN", "").strip() or secrets.token_urlsafe(12)
+        self.sessions: dict = {}
+        self.sessions_lock = threading.Lock()
+        self.tts_cache: dict = {}
+        os.makedirs(cfg.data_dir, exist_ok=True)
+        self.memory = Memory(cfg.data_dir)
+        self.lib = ToolLibrary(self.memory, cfg.data_dir)
+        self.vault = Vault(cfg.data_dir)
+        self.queue = TaskQueue(cfg.data_dir, lambda task: self.run_task(task["chat"], task["text"]))
+        self._bot_lock = threading.Lock()
+        self._bot_started = False
+
+    def start_telegram(self, token: str = "") -> str:
+        """Start telegram polling once. Token comes from env, the vault, or the /secret page."""
+        with self._bot_lock:
+            if self._bot_started:
+                return "already"
+            tok = (token or self.cfg.bot_token or "").strip()
+            if not tok:
+                return "no-token"
+            self.cfg.bot_token = tok
+            from .telegram_bot import TelegramBot
+            bot = TelegramBot(self.cfg, self)
+            threading.Thread(target=bot.run_forever, name="telegram", daemon=True).start()
+            self._bot_started = True
+            print("[server] telegram polling started")
+            return "started"
+
+    # ------------------------------------------------------------- sessions
+    def session(self, chat_id: str) -> Session:
+        with self.sessions_lock:
+            if chat_id not in self.sessions:
+                self.sessions[chat_id] = Session(chat_id)
+            return self.sessions[chat_id]
+
+    def ctx(self, sess: Session) -> ToolContext:
+        if sess.ctx is None:
+            sess.ctx = ToolContext(sandbox=Sandbox(self.cfg.sandbox_root, sess.chat_id),
+                                   allow_shell=self.cfg.allow_shell,
+                                   allow_browser=self.cfg.allow_browser,
+                                   tool_timeout=self.cfg.tool_timeout,
+                                   memory=self.memory, lib=self.lib, vault=self.vault,
+                                   llm=self.llm)
+        return sess.ctx
+
+    def _context_prefix(self, sess: Session) -> str:
+        if not sess.history:
+            return ""
+        tail = sess.history[-8:]
+        lines = []
+        for item in tail:
+            who = "علي" if item["role"] == "user" else "أنت"
+            lines.append(f"{who}: {item['text'][:600]}")
+        return "سياق المحادثة السابقة (مش جزء من المهمة الجديدة):\n" + "\n".join(lines) + "\n\nالمهمة الجديدة:\n"
+
+    # ----------------------------------------------------------------- run
+    def run_task(self, chat_id: str, task: str, on_step=None) -> dict:
+        blocked, reason = privacy.check(task)
+        if blocked:
+            return {"ok": True, "final": privacy.REFUSAL, "steps": [], "artifacts": [],
+                    "trace_path": "", "task_id": "blocked", "seconds": 0.0,
+                    "provider": self.llm.name, "blocked": reason}
+        sess = self.session(chat_id)
+        with sess.lock:
+            ctx = self.ctx(sess)
+            loop = AgentLoop(self.llm, ctx, max_steps=self.cfg.max_steps,
+                             max_observation_chars=self.cfg.max_observation_chars,
+                             on_step=on_step, task_label="web",
+                             extra_context=self.memory.context_for_task())
+            try:
+                result = loop.run(self._context_prefix(sess) + task)
+            finally:
+                ctx.close()
+                sess.ctx = None
+            sess.history.append({"role": "user", "text": task})
+            sess.history.append({"role": "assistant", "text": result["final"]})
+            sess.history = sess.history[-20:]
+            return result
+
+    def run_vision(self, text: str, images: list, system: str = "") -> str:
+        system = system or ("أنت «سند»، مساعد علي. شوف الصورة/الفيديو ورد بالمصري، "
+                            "باختصار ووضوح، وقول اللي شايفه واللي محتاج تعرفه.")
+        return self.llm.chat_vision(system, text, images)
+
+    def transcribe(self, audio: bytes, mime: str) -> str:
+        provider = (self.cfg.llm_provider or "").lower()
+        if provider == "gemini" and self.cfg.llm_api_key:
+            return voice.transcribe_with_gemini(audio, mime, self.cfg.llm_api_key, self.cfg.llm_model)
+        if provider == "groq" and self.cfg.llm_api_key:
+            return voice.transcribe_with_groq(audio, "voice.ogg", self.cfg.llm_api_key)
+        raise RuntimeError("الصوت محتاج مفتاح Gemini أو Groq مجاني عشان يتفرّغ")
+
+    def tts(self, text: str, lang: str = "ar-EG", role: str = "") -> bytes:
+        key = (text[:300], lang, role)
+        if key in self.tts_cache:
+            return self.tts_cache[key]
+        out = os.path.join(self.cfg.data_dir, "tts", f"t-{abs(hash(key))}.mp3")
+        voice.tts_to_mp3(text, out, voice.pick_role_voice(role) if role else voice.pick_voice(lang))
+        with open(out, "rb") as fh:
+            data = fh.read()
+        if len(self.tts_cache) > 24:
+            self.tts_cache.clear()
+        self.tts_cache[key] = data
+        return data
+
+
+# --------------------------------------------------------------------- HTTP
+class Handler(BaseHTTPRequestHandler):
+    app: App = None
+    server_version = "ali-agent/0.1"
+
+    def log_message(self, fmt, *args):  # keep the log short
+        print(f"[web] {self.address_string()} {fmt % args}")
+
+    # ---------------------------------------------------------------- utils
+    def _query(self) -> dict:
+        return {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
+
+    def _authorized(self) -> bool:
+        q = self._query()
+        if q.get("k") == self.app.token:
+            return True
+        if self.headers.get("X-Token") == self.app.token:
+            return True
+        cookie = self.headers.get("Cookie", "")
+        return f"k={self.app.token}" in cookie
+
+    def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, code: int = 200) -> None:
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+    def _body(self) -> bytes:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            raise ValueError("body too large")
+        return self.rfile.read(length) if length else b""
+
+    def _multipart(self) -> dict:
+        ctype = self.headers.get("Content-Type", "")
+        m = re.search(r"boundary=([^;]+)", ctype)
+        if not m:
+            raise ValueError("not multipart")
+        boundary = m.group(1).strip('"').encode()
+        raw = self._body()
+        parts = {}
+        for chunk in raw.split(b"--" + boundary):
+            if b"\r\n\r\n" not in chunk:
+                continue
+            head, data = chunk.split(b"\r\n\r\n", 1)
+            if data.endswith(b"\r\n"):
+                data = data[:-2]
+            name_m = re.search(rb'name="([^"]+)"', head)
+            if not name_m:
+                continue
+            name = name_m.group(1).decode()
+            file_m = re.search(rb'filename="([^"]*)"', head)
+            if file_m:
+                parts[name] = {"filename": file_m.group(1).decode(), "data": data,
+                               "mime": re.search(rb"Content-Type:\s*([^\r\n]+)", head).group(1).decode()
+                               if re.search(rb"Content-Type:\s*([^\r\n]+)", head) else "application/octet-stream"}
+            else:
+                parts[name] = data.decode("utf-8", errors="replace")
+        return parts
+
+    def _chat_id(self) -> str:
+        q = self._query()
+        return (q.get("chat") or "ali")[:40]
+
+    # ------------------------------------------------------------------ GET
+    def do_GET(self) -> None:
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/health":
+            return self._json({"ok": True, "provider": self.app.llm.name,
+                               "model": getattr(self.app.llm, "model", ""),
+                               "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        if not self._authorized():
+            return self._send(401, "محتاج رابط فيه المفتاح (k=)".encode(), "text/plain; charset=utf-8")
+        if path in ("/", "/index.html"):
+            return self._serve_file(os.path.join(WEB_DIR, "index.html"))
+        if path in ("/secret", "/secret.html"):
+            return self._serve_file(os.path.join(WEB_DIR, "secret.html"))
+        if path == "/api/vault":
+            return self._json({"secrets": self.app.vault.list(),
+                               "audit": self.app.vault.audit_tail(20)})
+        if path in ("/camera", "/camera.html"):
+            return self._serve_file(os.path.join(WEB_DIR, "camera.html"))
+        if path == "/api/status":
+            return self._json({"provider": self.app.llm.name,
+                               "model": getattr(self.app.llm, "model", ""),
+                               "vision": bool(getattr(self.app.llm, "supports_vision", False)),
+                               "steps": self.app.cfg.max_steps,
+                               "chat": self._chat_id()})
+        if path == "/api/tasks":
+            return self._json({"tasks": self.app.queue.list(self._chat_id()),
+                               "pending": self.app.queue.pending()})
+        if path == "/api/memory":
+            return self._json({"profile": self.app.memory.profile(),
+                               "goals": self.app.memory.goals_text(),
+                               "tools": self.app.memory.tools_text(),
+                               "notes": self.app.memory.recent_notes(20)})
+        if path == "/api/file":
+            return self._serve_artifact()
+        return self._send(404, b"not found", "text/plain")
+
+    def _serve_file(self, real: str) -> None:
+        if not os.path.exists(real):
+            return self._send(404, b"missing page", "text/plain")
+        with open(real, "rb") as fh:
+            body = fh.read()
+        ctype = mimetypes.guess_type(real)[0] or "text/html; charset=utf-8"
+        if real.endswith(".html"):
+            ctype = "text/html; charset=utf-8"
+        body = body.replace(b"__TOKEN__", self.app.token.encode())
+        return self._send(200, body, ctype)
+
+    def _serve_artifact(self) -> None:
+        q = self._query()
+        rel = q.get("path", "")
+        chat = q.get("chat", "ali")
+        try:
+            box = Sandbox(self.app.cfg.sandbox_root, chat)
+            real = box.resolve(rel, must_exist=True)
+        except Exception as exc:
+            return self._send(404, str(exc).encode(), "text/plain")
+        with open(real, "rb") as fh:
+            data = fh.read(20_000_000)
+        return self._send(200, data, mimetypes.guess_type(real)[0] or "application/octet-stream")
+
+    # ----------------------------------------------------------------- POST
+    def do_POST(self) -> None:
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/chat":
+            return self._chat()
+        if not self._authorized():
+            return self._json({"error": "unauthorized"}, 401)
+        if path == "/api/secret":
+            try:
+                payload = json.loads(self._body() or b"{}")
+            except Exception:
+                return self._json({"error": "bad json"}, 400)
+            name = (payload.get("name") or "").strip()
+            value = payload.get("value") or ""
+            if not name or not value:
+                return self._json({"error": "الاسم والقيمة مطلوبين"}, 400)
+            try:
+                res = self.app.vault.put(name, value, payload.get("kind") or "token")
+            except VaultError as exc:
+                return self._json({"error": str(exc)}, 400)
+            extra = ""
+            if name.strip() == TELEGRAM_TOKEN_NAME:
+                extra = self.app.start_telegram(value.strip())
+            return self._json({"ok": True, "stored": res["stored"], "bot": extra,
+                               "note": "اتخزن مشفر. القيمة مش هتظهر تاني."})
+        if path == "/api/voice":
+            return self._voice()
+        if path == "/api/vision":
+            return self._vision()
+        if path == "/api/camera/frame":
+            return self._camera_frame()
+        if path == "/api/tts":
+            return self._tts()
+        if path == "/api/tasks":
+            try:
+                payload = json.loads(self._body() or b"{}")
+            except Exception:
+                payload = {}
+            if payload.get("text"):
+                task = self.app.queue.add((payload.get("chat") or "ali")[:40], payload["text"])
+                return self._json({"queued": task})
+            return self._json({"tasks": self.app.queue.list(self._chat_id()),
+                               "pending": self.app.queue.pending()})
+        if path == "/api/memory":
+            return self._json({"profile": self.app.memory.profile(),
+                               "goals": self.app.memory.goals_text(),
+                               "tools": self.app.memory.tools_text(),
+                               "notes": self.app.memory.recent_notes(20)})
+        if path == "/api/reset":
+            sess = self.app.session(self._chat_id())
+            sess.history.clear()
+            return self._json({"ok": True})
+        return self._json({"error": "not found"}, 404)
+
+    def _chat(self) -> None:
+        if not self._authorized():
+            return self._json({"error": "unauthorized"}, 401)
+        try:
+            payload = json.loads(self._body() or b"{}")
+        except Exception:
+            return self._json({"error": "bad json"}, 400)
+        task = (payload.get("text") or "").strip()
+        if not task:
+            return self._json({"error": "empty"}, 400)
+        chat_id = (payload.get("chat") or self._chat_id())[:40]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+        def emit(event: str, data: dict) -> None:
+            try:
+                self.wfile.write(f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode())
+                self.wfile.flush()
+            except Exception:
+                pass
+
+        def on_step(rec: dict) -> None:
+            emit("step", {"n": rec.get("n"), "tool": rec.get("tool"), "ok": rec.get("ok", True),
+                          "thought": (rec.get("thought") or "")[:200],
+                          "error": rec.get("error", ""), "ms": rec.get("ms")})
+
+        emit("start", {"chat": chat_id})
+        try:
+            result = self.app.run_task(chat_id, task, on_step=on_step)
+        except LLMError as exc:
+            return emit("error", {"message": f"الموديل رفض أو مش متاح: {exc}"})
+        except Exception as exc:
+            return emit("error", {"message": f"{type(exc).__name__}: {exc}"})
+        emit("final", {"reply": result["final"], "blocked": result.get("blocked", ""), "steps": len(result["steps"]),
+                       "seconds": result["seconds"],
+                       "artifacts": [{"path": a["path"], "kind": a["kind"]} for a in result["artifacts"]]})
+        emit("done", {})
+
+    def _voice(self) -> None:
+        try:
+            parts = self._multipart()
+        except Exception as exc:
+            return self._json({"error": f"bad upload: {exc}"}, 400)
+        audio = parts.get("audio")
+        if not isinstance(audio, dict):
+            return self._json({"error": "no audio"}, 400)
+        chat_id = (parts.get("chat") or "ali")[:40]
+        try:
+            text = self.app.transcribe(audio["data"], audio.get("mime", "audio/ogg"))
+        except Exception as exc:
+            return self._json({"error": str(exc)}, 503)
+        if not text.strip():
+            return self._json({"error": "مسمعتش كلام واضح"}, 400)
+        result = self.app.run_task(chat_id, text)
+        return self._json({"transcript": text, "reply": result["final"],
+                           "steps": len(result["steps"]), "seconds": result["seconds"]})
+
+    def _vision(self) -> None:
+        try:
+            parts = self._multipart()
+        except Exception as exc:
+            return self._json({"error": f"bad upload: {exc}"}, 400)
+        image = parts.get("image")
+        if not isinstance(image, dict):
+            return self._json({"error": "no image"}, 400)
+        text = (parts.get("text") or "إيه اللي في الصورة دي؟").strip()
+        b64 = base64.b64encode(image["data"]).decode()
+        try:
+            reply = self.app.run_vision(text, [(image.get("mime", "image/jpeg"), b64)])
+        except Exception as exc:
+            return self._json({"error": str(exc)}, 503)
+        return self._json({"reply": reply})
+
+    def _camera_frame(self) -> None:
+        try:
+            payload = json.loads(self._body() or b"{}")
+        except Exception:
+            return self._json({"error": "bad json"}, 400)
+        data_url = payload.get("image") or ""
+        m = re.match(r"data:(image/[a-z]+);base64,(.+)", data_url, re.S)
+        if not m:
+            return self._json({"error": "no image"}, 400)
+        mime, b64 = m.group(1), m.group(2)
+        question = (payload.get("question") or "").strip()
+        system = ("أنت «سند» في مكالمة فيديو مع علي. شوف الكادر الحالي ورد بجملة أو جملتين قصيرتين "
+                  "بالمصري، كأنك بتتكلم معاه. متوصفش كل حاجة، ركّز على اللي يهم.")
+        prompt = question or "إيه اللي قدامك دلوقتي؟ لو فيه حاجة مهمة قولهالي."
+        try:
+            reply = self.app.run_vision(prompt, [(mime, b64)], system=system)
+        except Exception as exc:
+            return self._json({"error": str(exc)}, 503)
+        return self._json({"reply": reply})
+
+    def _tts(self) -> None:
+        try:
+            payload = json.loads(self._body() or b"{}")
+        except Exception:
+            return self._json({"error": "bad json"}, 400)
+        text = (payload.get("text") or "").strip()
+        if not text:
+            return self._json({"error": "empty"}, 400)
+        try:
+            data = self.app.tts(text, payload.get("lang") or "ar-EG", payload.get("role") or "")
+        except Exception as exc:
+            return self._json({"error": str(exc)}, 503)
+        return self._send(200, data, "audio/mpeg")
+
+
+def serve(cfg: Config) -> int:
+    app = App(cfg)
+    Handler.app = app
+    port = int(os.environ.get("PORT", cfg.port) or 8080)
+    httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    httpd.daemon_threads = True
+    print(f"[server] listening on 0.0.0.0:{port}  provider={app.llm.name} model={getattr(app.llm, 'model', '')}")
+    print(f"[server] web link: /?k={app.token}")
+    app.start_telegram()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("[server] bye")
+    return 0
