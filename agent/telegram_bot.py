@@ -76,14 +76,18 @@ class TelegramBot:
     def send_voice(self, chat_id: int, text: str, lang: str = "ar-EG", role: str = "sand") -> None:
         out_dir = os.path.join(self.cfg.data_dir, "voice")
         os.makedirs(out_dir, exist_ok=True)
-        mp3 = os.path.join(out_dir, f"v-{int(time.time()*1000)}.mp3")
-        ogg = mp3.replace(".mp3", ".ogg")
-        voice.tts_to_mp3(text, mp3, voice.pick_role_voice(role) if role else voice.pick_voice(lang))
-        voice.mp3_to_ogg_opus(mp3, ogg)
+        ogg = os.path.join(out_dir, f"v-{int(time.time()*1000)}.ogg")
+        try:
+            voice.speak(text, ogg, api_key=self.cfg.llm_api_key, lang=lang, role=role or "sand")
+        except Exception as exc:
+            print(f"[telegram] speak failed: {type(exc).__name__}: {exc}")
+            mp3 = ogg.replace(".ogg", ".mp3")
+            voice.tts_to_mp3(text, mp3, voice.pick_role_voice(role) if role else voice.pick_voice(lang))
+            voice.mp3_to_ogg_opus(mp3, ogg)
         with open(ogg, "rb") as fh:
             data = fh.read()
         self.api("sendVoice", {"chat_id": chat_id}, files={"voice": ("voice.ogg", data, "audio/ogg")})
-        for path in (mp3, ogg):
+        for path in (ogg,):
             try:
                 os.remove(path)
             except OSError:

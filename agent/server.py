@@ -160,8 +160,15 @@ class App:
         key = (text[:300], lang, role)
         if key in self.tts_cache:
             return self.tts_cache[key]
-        out = os.path.join(self.cfg.data_dir, "tts", f"t-{abs(hash(key))}.mp3")
-        voice.tts_to_mp3(text, out, voice.pick_role_voice(role) if role else voice.pick_voice(lang))
+        out = os.path.join(self.cfg.data_dir, "tts", f"t-{abs(hash(key))}.ogg")
+        try:
+            voice.speak(text, out, api_key=self.cfg.llm_api_key, lang=lang, role=role or "sand")
+        except Exception as exc:
+            print(f"[tts] speak failed: {type(exc).__name__}: {exc}")
+            fallback = out.replace(".ogg", ".mp3")
+            voice.tts_to_mp3(text, fallback,
+                             voice.pick_role_voice(role) if role else voice.pick_voice(lang))
+            out = fallback
         with open(out, "rb") as fh:
             data = fh.read()
         if len(self.tts_cache) > 24:
@@ -466,7 +473,7 @@ class Handler(BaseHTTPRequestHandler):
             data = self.app.tts(text, payload.get("lang") or "ar-EG", payload.get("role") or "")
         except Exception as exc:
             return self._json({"error": str(exc)}, 503)
-        return self._send(200, data, "audio/mpeg")
+        return self._send(200, data, "audio/ogg" if out.endswith(".ogg") else "audio/mpeg")
 
 
 def serve(cfg: Config) -> int:
