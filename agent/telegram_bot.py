@@ -226,11 +226,28 @@ class TelegramBot:
         self.api("sendChatAction", {"chat_id": chat_id, "action": "typing"})
         last = [0.0]
 
+        progress = {"id": None, "n": 0}
+
         def on_step(rec: dict) -> None:
             now = time.time()
             if rec.get("tool") and rec.get("tool") != "finish" and now - last[0] > 6:
                 last[0] = now
                 self.api("sendChatAction", {"chat_id": chat_id, "action": "typing"})
+            n = rec.get("n") or 0
+            if rec.get("tool") == "finish":
+                return
+            line = f"بشتغل… ({n})"
+            try:
+                if progress["id"] is None:
+                    res = self.api("sendMessage", {"chat_id": chat_id, "text": line,
+                                                   "disable_notification": True})
+                    progress["id"] = ((res or {}).get("result") or {}).get("message_id")
+                    progress["n"] = n
+                elif n - progress["n"] >= 2:
+                    self.api("editMessageText", {"chat_id": chat_id, "message_id": progress["id"], "text": line})
+                    progress["n"] = n
+            except Exception:
+                pass
 
         try:
             fast = self.app.fast_reply(str(chat_id), task)
