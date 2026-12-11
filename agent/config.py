@@ -58,6 +58,9 @@ class Config:
     sandbox_root: str = ""                # defaults to <data_dir>/sandbox
     # Web server (Render/HF need an open port on free plans)
     port: int = 8080
+    store_repo: str = ""
+    github_token: str = ""
+    vault_key: str = ""
 
     @classmethod
     def from_env(cls, env_file: str = "") -> "Config":
@@ -80,6 +83,9 @@ class Config:
             allow_browser=_env_bool("ALLOW_BROWSER", True),
             data_dir=data_dir,
             port=_env_int("PORT", 8080),
+            store_repo=os.environ.get("STORE_REPO", "").strip(),
+            github_token=os.environ.get("GITHUB_TOKEN", "").strip(),
+            vault_key=os.environ.get("VAULT_KEY", "").strip(),
         )
         # bot_token_from_vault: if no env token, read the token the owner pasted
         # into Sand's own vault page (/secret). Never logged, never returned.

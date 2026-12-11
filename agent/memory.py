@@ -7,6 +7,14 @@ from __future__ import annotations
 
 import json
 import os
+
+
+def _dirty() -> None:
+    try:
+        from . import sync
+        sync.mark_dirty()
+    except Exception:
+        pass
 import time
 
 DEFAULT_PROFILE = """# ملف علي (يتحدّث تلقائيًا)
@@ -70,6 +78,7 @@ class Memory:
         return self._read(self.profile_path, DEFAULT_PROFILE)
 
     def remember(self, text: str, kind: str = "note") -> dict:
+        _dirty()
         stamp = time.strftime("%Y-%m-%d %H:%M")
         with open(self.notes_path, "a", encoding="utf-8") as fh:
             fh.write(f"- [{stamp}] ({kind}) {text.strip()}\n")

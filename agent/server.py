@@ -43,6 +43,14 @@ class App:
         self.cfg = cfg
         self.llm = make_llm(cfg)
         self.token = os.environ.get("WEB_TOKEN", "").strip() or secrets.token_urlsafe(12)
+        self.sync_info = {}
+        try:
+            from . import sync as _sync
+            if cfg.store_repo and cfg.github_token:
+                self.sync_info = _sync.pull_state(cfg.data_dir, cfg.store_repo, cfg.github_token)
+                print(f"[sync] restore {self.sync_info}")
+        except Exception as exc:
+            print(f"[sync] restore failed: {type(exc).__name__}: {exc}")
         self.sessions: dict = {}
         self.sessions_lock = threading.Lock()
         self.tts_cache: dict = {}
@@ -51,6 +59,11 @@ class App:
         self.lib = ToolLibrary(self.memory, cfg.data_dir)
         self.vault = Vault(cfg.data_dir)
         self.queue = TaskQueue(cfg.data_dir, lambda task: self.run_task(task["chat"], task["text"]))
+        try:
+            from . import sync as _sync
+            _sync.start_autosave(cfg.data_dir, cfg.store_repo, cfg.github_token)
+        except Exception as exc:
+            print(f"[sync] autosave failed to start: {type(exc).__name__}: {exc}")
         self._bot_lock = threading.Lock()
         self._bot_started = False
 
@@ -264,6 +277,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/vault":
             return self._json({"secrets": self.app.vault.list(),
                                "audit": self.app.vault.audit_tail(20)})
+        if path == "/api/sync":
+            from . import sync as _sync
+            return self._json({"store_repo": self.cfg.store_repo,
+                               "restore": self.sync_info,
+                               "dirty": _sync.DIRTY.is_set()})
         if path == "/api/telegram":
             return self._json(self.app.telegram_info())
         if path in ("/camera", "/camera.html"):

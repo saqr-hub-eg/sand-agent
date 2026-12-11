@@ -3,6 +3,14 @@ from __future__ import annotations
 
 import json
 import os
+
+
+def _dirty() -> None:
+    try:
+        from . import sync
+        sync.mark_dirty()
+    except Exception:
+        pass
 import threading
 import time
 import uuid
@@ -36,6 +44,7 @@ class TaskQueue:
             self._save()
 
     def _save(self) -> None:
+        _dirty()
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump({"tasks": self.tasks[-200:]}, fh, ensure_ascii=False, indent=2)

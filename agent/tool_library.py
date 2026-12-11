@@ -3,6 +3,14 @@ from __future__ import annotations
 
 import json
 import os
+
+
+def _dirty() -> None:
+    try:
+        from . import sync
+        sync.mark_dirty()
+    except Exception:
+        pass
 import re
 import subprocess
 import sys
@@ -39,6 +47,7 @@ class ToolLibrary:
         return self.memory.tools()
 
     def create(self, name: str, description: str, body: str) -> dict:
+        _dirty()
         if not re.match(r"^[a-z][a-z0-9_]{2,40}$", name or ""):
             return {"error": "اسم الأداة لازم حروف إنجليزي صغيرة وأرقام و _" }
         filename = f"{name}.py"

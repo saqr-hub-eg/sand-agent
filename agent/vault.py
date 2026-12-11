@@ -8,8 +8,17 @@ Rules this file enforces:
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
+
+
+def _dirty() -> None:
+    try:
+        from . import sync
+        sync.mark_dirty()
+    except Exception:
+        pass
 import secrets as pysecrets
 import sqlite3
 import time
@@ -49,7 +58,13 @@ class Vault:
     def _load_key(self) -> bytes:
         env_key = os.environ.get("VAULT_KEY", "").strip()
         if env_key:
-            return env_key.encode()
+            raw = env_key.encode()
+            try:
+                Fernet(raw)          # already a 32-byte urlsafe base64 key
+                return raw
+            except Exception:
+                import hashlib
+                return base64.urlsafe_b64encode(hashlib.sha256(raw).digest())
         if os.path.exists(self.key_path):
             with open(self.key_path, "rb") as fh:
                 return fh.read().strip()
@@ -61,6 +76,7 @@ class Vault:
 
     # ---------------------------------------------------------------- write
     def put(self, name: str, value: str, kind: str = "token") -> dict:
+        _dirty()
         if not name or not value:
             raise VaultError("name and value are required")
         token = self.fernet.encrypt(value.encode())
