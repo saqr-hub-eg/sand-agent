@@ -30,6 +30,10 @@ class TelegramBot:
         self.cfg = cfg
         self.app = app
         self.token = cfg.bot_token
+        try:
+            app.notifier = self.notify_owner
+        except Exception:
+            pass
         self.offset = 0
         self.state_path = os.path.join(cfg.data_dir, "telegram_state.json")
         self._load_state()
@@ -76,6 +80,15 @@ class TelegramBot:
             return {"ok": False, "error": exc.read().decode("utf-8", "replace")[:300]}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+
+    def notify_owner(self, text: str) -> bool:
+        """Message Ali on his own chat (the allowlisted one)."""
+        ids = sorted(getattr(self.cfg, "allowed_chat_ids", set()) or [])
+        if not ids:
+            return False
+        for chat_id in ids:
+            self.send_text(chat_id, text)
+        return True
 
     def send_text(self, chat_id: int, text: str) -> None:
         for i in range(0, len(text), MAX_TEXT):

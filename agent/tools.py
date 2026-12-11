@@ -84,6 +84,25 @@ TOOL_SPECS = [
     {"name": "use_tool",
      "description": "Run a tool you built earlier from the tool library.",
      "args": {"name": "string", "args": "object, optional"}},
+    {"name": "account_new",
+     "description": ("Start a new account on any website. A strong password is generated and stored in the vault "
+                     "server-side (the value is never returned to you), and the account is recorded in the registry. "
+                     "Then use browser_open/browser_type/browser_click to fill the signup form and secret_use to type "
+                     "the password. Never invent or read the password yourself."),
+     "args": {"platform": "string", "email": "string", "url": "string, optional signup page",
+              "note": "string, optional"}},
+    {"name": "account_update",
+     "description": "Update an account in the registry after you created it, verified it, or hit a wall.",
+     "args": {"platform": "string", "status": "string: pending|created|verified|failed|blocked",
+              "note": "string, optional", "email": "string, optional"}},
+    {"name": "account_list", "description": "List every account Sand created (platform, email, status, date).", "args": {}},
+    {"name": "ask_owner",
+     "description": ("Stop and ask Ali for something only he can give (a phone number, a verification code, a yes/no). "
+                     "Sends the question to his Telegram. After calling it, finish the task and wait for his answer."),
+     "args": {"platform": "string", "need": "string, exactly what is required", "why": "string, why the site needs it"}},
+    {"name": "secret_delete",
+     "description": "Delete a secret from the vault (use it for one-time codes after they are used).",
+     "args": {"name": "string"}},
     {"name": "pronounce_fix",
      "description": ("Record how a word must be pronounced in voice replies (Arabic letters, diacritics allowed). "
                      "Use it whenever Ali says a word was pronounced wrong."),
@@ -133,6 +152,7 @@ class ToolContext:
     vault_tainted: bool = False
     llm: object = None
     data_dir: str = ""
+    notify: object = None
 
     def note_artifact(self, rel_path: str, kind: str) -> None:
         if rel_path and rel_path not in [a["path"] for a in self.artifacts]:
@@ -568,6 +588,57 @@ def use_tool(ctx: ToolContext, name: str, args=None) -> dict:
     return ctx.lib.run(name, args if isinstance(args, dict) else {})
 
 
+def account_new(ctx: ToolContext, platform: str, email: str = "", url: str = "", note: str = "") -> dict:
+    from . import accounts
+    data_dir = getattr(ctx, "data_dir", "") or os.environ.get("DATA_DIR", "data")
+    if ctx.vault is None:
+        raise ToolError("vault is not configured")
+    platform = (platform or "").strip()
+    if not platform:
+        raise ToolError("platform is required")
+    pwd = accounts.generate_password()
+    label = f"{platform} — {email}".strip(" —") if email else platform
+    ctx.vault.put(label, pwd, "password")
+    row = accounts.add(data_dir, platform, email=email, url=url, vault_name=label,
+                       status="pending", note=note)
+    return {"account": row, "vault_name": label,
+            "next": "fill the signup form with browser_* and use secret_use with this vault_name for the password field"}
+
+
+def account_update(ctx: ToolContext, platform: str, status: str = "", note: str = "", email: str = "") -> dict:
+    from . import accounts
+    data_dir = getattr(ctx, "data_dir", "") or os.environ.get("DATA_DIR", "data")
+    return {"account": accounts.update(data_dir, platform, status=status, note=note, email=email)}
+
+
+def account_list(ctx: ToolContext) -> dict:
+    from . import accounts
+    data_dir = getattr(ctx, "data_dir", "") or os.environ.get("DATA_DIR", "data")
+    rows = accounts.list_accounts(data_dir)
+    return {"count": len(rows), "accounts": rows}
+
+
+def ask_owner(ctx: ToolContext, platform: str, need: str, why: str = "") -> dict:
+    msg = (f"سند بيقول: محتاج إذنك.\nالمنصة: {platform}\nالمطلوب: {need}\n"
+           f"السبب: {why or 'المنصة بتطلبه للتحقق'}\n"
+           "لو موافق، حط القيمة (رقم أو كود) في صفحة /secret بتاعتك وردّ عليّا هنا، وأنا هكمّل.")
+    notify = getattr(ctx, "notify", None)
+    sent = False
+    if callable(notify):
+        try:
+            sent = bool(notify(msg))
+        except Exception:
+            sent = False
+    return {"sent": sent, "question": msg,
+            "note": "بعد السؤال: اكتب finish وقول لعلي إن المهمة مستنية موافقته."}
+
+
+def secret_delete(ctx: ToolContext, name: str) -> dict:
+    if ctx.vault is None:
+        raise ToolError("vault is not configured")
+    return ctx.vault.delete(name)
+
+
 def pronounce_fix(ctx: ToolContext, word: str, spoken: str) -> dict:
     from .pronounce import add_word
     return add_word(word, spoken, getattr(ctx, "data_dir", "") or os.environ.get("DATA_DIR", "data"))
@@ -640,7 +711,10 @@ REGISTRY = {
     "download_file": download_file, "web_serve": web_serve,
     "remember": remember, "goal_add": goal_add, "goal_update": goal_update,
     "goals_list": goals_list, "make_tool": make_tool, "use_tool": use_tool,
-    "secret_list": secret_list, "secret_use": secret_use, "competitor_watch": competitor_watch, "dub": dub,
+    "secret_list": secret_list, "secret_use": secret_use, "secret_delete": secret_delete,
+    "account_new": account_new, "account_update": account_update, "account_list": account_list,
+    "ask_owner": ask_owner, "pronounce_fix": pronounce_fix,
+    "competitor_watch": competitor_watch, "dub": dub,
     "fs_write": fs_write, "fs_read": fs_read, "fs_list": fs_list,
     "shell_run": shell_run, "finish": finish,
 }

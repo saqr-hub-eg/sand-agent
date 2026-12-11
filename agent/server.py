@@ -43,6 +43,7 @@ class App:
         self.cfg = cfg
         self.llm = make_llm(cfg)
         self.token = os.environ.get("WEB_TOKEN", "").strip() or secrets.token_urlsafe(12)
+        self.notifier = None
         self.sync_info = {}
         try:
             from . import sync as _sync
@@ -105,6 +106,18 @@ class App:
             print("[server] telegram polling started")
             return "started"
 
+    def notify(self, text: str) -> bool:
+        """Send Ali a message on his channel (Telegram when the bot is up)."""
+        fn = self.notifier
+        if not callable(fn):
+            print("[notify] no channel configured")
+            return False
+        try:
+            return bool(fn(text))
+        except Exception as exc:
+            print(f"[notify] failed: {type(exc).__name__}: {exc}")
+            return False
+
     # ------------------------------------------------------------- sessions
     def session(self, chat_id: str) -> Session:
         with self.sessions_lock:
@@ -119,7 +132,7 @@ class App:
                                    allow_browser=self.cfg.allow_browser,
                                    tool_timeout=self.cfg.tool_timeout,
                                    memory=self.memory, lib=self.lib, vault=self.vault,
-                                   llm=self.llm, data_dir=self.cfg.data_dir)
+                                   llm=self.llm, data_dir=self.cfg.data_dir, notify=self.notify)
         return sess.ctx
 
     def _context_prefix(self, sess: Session) -> str:
