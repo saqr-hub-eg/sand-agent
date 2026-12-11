@@ -59,7 +59,7 @@ def parse_action(text: str) -> dict:
         raise ActionParseError("empty model reply")
     cleaned = strip_fences(text)
     try:
-        obj = json.loads(cleaned)
+        obj = json.loads(cleaned, strict=False)
         if isinstance(obj, dict):
             return obj
     except json.JSONDecodeError:
@@ -68,7 +68,7 @@ def parse_action(text: str) -> dict:
     if candidate is None:
         raise ActionParseError("no JSON object found")
     try:
-        obj = json.loads(candidate)
+        obj = json.loads(candidate, strict=False)
     except json.JSONDecodeError as exc:
         raise ActionParseError(f"invalid JSON: {exc}") from None
     if not isinstance(obj, dict):
