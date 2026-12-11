@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import privacy, voice
@@ -52,6 +53,28 @@ class App:
         self.queue = TaskQueue(cfg.data_dir, lambda task: self.run_task(task["chat"], task["text"]))
         self._bot_lock = threading.Lock()
         self._bot_started = False
+
+    def telegram_info(self) -> dict:
+        """Who is the bot? Uses the token the owner stored; the token itself is never returned."""
+        tok = (self.cfg.bot_token or "").strip()
+        if not tok:
+            try:
+                tok = (self.vault.fill_value(TELEGRAM_TOKEN_NAME) or "").strip()
+                self.cfg.bot_token = tok
+            except Exception:
+                tok = ""
+        if not tok:
+            return {"ok": False, "error": "no-token", "polling": self._bot_started}
+        try:
+            req = urllib.request.Request(f"https://api.telegram.org/bot{tok}/getMe")
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read().decode())
+            res = data.get("result") or {}
+            return {"ok": bool(data.get("ok")), "id": res.get("id"),
+                    "username": res.get("username"), "name": res.get("first_name"),
+                    "polling": self._bot_started}
+        except Exception as exc:
+            return {"ok": False, "error": type(exc).__name__, "polling": self._bot_started}
 
     def start_telegram(self, token: str = "") -> str:
         """Start telegram polling once. Token comes from env, the vault, or the /secret page."""
@@ -234,6 +257,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/vault":
             return self._json({"secrets": self.app.vault.list(),
                                "audit": self.app.vault.audit_tail(20)})
+        if path == "/api/telegram":
+            return self._json(self.app.telegram_info())
         if path in ("/camera", "/camera.html"):
             return self._serve_file(os.path.join(WEB_DIR, "camera.html"))
         if path == "/api/status":
