@@ -87,7 +87,7 @@ class TelegramBot:
         os.makedirs(out_dir, exist_ok=True)
         ogg = os.path.join(out_dir, f"v-{int(time.time()*1000)}.ogg")
         try:
-            voice.speak(text, ogg, api_key=self.cfg.llm_api_key, lang=lang, role=role or "sand")
+            voice.speak(text, ogg, api_key=self.cfg.llm_api_key, lang=lang, role=role or "sand", data_dir=self.cfg.data_dir)
         except Exception as exc:
             print(f"[telegram] speak failed: {type(exc).__name__}: {exc}")
             mp3 = ogg.replace(".ogg", ".mp3")
@@ -150,6 +150,18 @@ class TelegramBot:
         if cmd in ("/start", "/help"):
             self.send_text(chat_id, "أنا سند، وكيلك. ابعت مهمة نصية أو رسالة صوتية، وأنا أنفذها بأدوات حقيقية.\n"
                                     "/new لصفحة جديدة · /status لحالة الوكيل · /voice لتشغيل الرد الصوتي")
+        elif cmd in ("/fix", "/نطق"):
+            rest = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+            if "=" not in rest:
+                self.send_text(chat_id, "اكتبها كده: /fix الكلمة = النطق الصحيح")
+                return
+            word, spoken = [p.strip() for p in rest.split("=", 1)]
+            try:
+                from .pronounce import add_word
+                res = add_word(word, spoken, self.cfg.data_dir)
+                self.send_text(chat_id, f"تمام، «{res['word']}» هتتنطق «{res['spoken']}» من دلوقتي (القاموس فيه {res['entries']} كلمة).")
+            except Exception as exc:
+                self.send_text(chat_id, f"مقدرتش أضيفها: {exc}")
         elif cmd == "/new":
             self.app.session(str(chat_id)).history.clear()
             self.send_text(chat_id, "تمام، صفحة جديدة.")

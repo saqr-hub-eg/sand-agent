@@ -84,6 +84,10 @@ TOOL_SPECS = [
     {"name": "use_tool",
      "description": "Run a tool you built earlier from the tool library.",
      "args": {"name": "string", "args": "object, optional"}},
+    {"name": "pronounce_fix",
+     "description": ("Record how a word must be pronounced in voice replies (Arabic letters, diacritics allowed). "
+                     "Use it whenever Ali says a word was pronounced wrong."),
+     "args": {"word": "string, the word as written", "spoken": "string, how it should sound"}},
     {"name": "secret_list",
      "description": "List the names of secrets in the vault (names only, never values).", "args": {}},
     {"name": "secret_use",
@@ -128,6 +132,7 @@ class ToolContext:
     vault: object = None
     vault_tainted: bool = False
     llm: object = None
+    data_dir: str = ""
 
     def note_artifact(self, rel_path: str, kind: str) -> None:
         if rel_path and rel_path not in [a["path"] for a in self.artifacts]:
@@ -561,6 +566,11 @@ def use_tool(ctx: ToolContext, name: str, args=None) -> dict:
     if ctx.lib is None:
         raise ToolError("tool library is not configured")
     return ctx.lib.run(name, args if isinstance(args, dict) else {})
+
+
+def pronounce_fix(ctx: ToolContext, word: str, spoken: str) -> dict:
+    from .pronounce import add_word
+    return add_word(word, spoken, getattr(ctx, "data_dir", "") or os.environ.get("DATA_DIR", "data"))
 
 
 def secret_list(ctx: ToolContext) -> dict:

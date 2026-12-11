@@ -74,11 +74,17 @@ def _clock(h: int, m: int) -> str:
     return _num_words(h) + " و" + _num_words(m)
 
 
-def normalize_arabic_text(text: str) -> str:
-    """Prep for TTS: numbers as Arabic words, symbols opened up, common English spelled out."""
+def normalize_arabic_text(text: str, data_dir: str = "") -> str:
+    """Prep for TTS: pronunciation dictionary, numbers as words, symbols opened up."""
     t = (text or "").strip()
     if not t:
         return t
+    if data_dir:
+        try:
+            from .pronounce import apply_dictionary
+            t = apply_dictionary(t, data_dir)
+        except Exception:
+            pass
 
     def _time(m):
         return "الساعة " + _clock(int(m.group(1)) % 24, int(m.group(2)))
@@ -297,11 +303,11 @@ def transcribe_with_groq(audio_bytes: bytes, filename: str, api_key: str,
 
 
 def speak(text: str, out_ogg: str, api_key: str = "", lang: str = "ar-EG",
-          role: str = "sand", rate: str = "-8%") -> dict:
+          role: str = "sand", rate: str = "-8%", data_dir: str = "") -> dict:
     """One entry point: Gemini TTS (Achird) first, edge-tts as the fallback."""
     import tempfile
 
-    spoken = normalize_arabic_text(text)
+    spoken = normalize_arabic_text(text, data_dir or os.environ.get("DATA_DIR", ""))
     os.makedirs(os.path.dirname(out_ogg) or ".", exist_ok=True)
     if api_key:
         try:

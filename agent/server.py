@@ -119,7 +119,7 @@ class App:
                                    allow_browser=self.cfg.allow_browser,
                                    tool_timeout=self.cfg.tool_timeout,
                                    memory=self.memory, lib=self.lib, vault=self.vault,
-                                   llm=self.llm)
+                                   llm=self.llm, data_dir=self.cfg.data_dir)
         return sess.ctx
 
     def _context_prefix(self, sess: Session) -> str:
@@ -175,7 +175,7 @@ class App:
             return self.tts_cache[key]
         out = os.path.join(self.cfg.data_dir, "tts", f"t-{abs(hash(key))}.ogg")
         try:
-            voice.speak(text, out, api_key=self.cfg.llm_api_key, lang=lang, role=role or "sand")
+            voice.speak(text, out, api_key=self.cfg.llm_api_key, lang=lang, role=role or "sand", data_dir=self.cfg.data_dir)
         except Exception as exc:
             print(f"[tts] speak failed: {type(exc).__name__}: {exc}")
             fallback = out.replace(".ogg", ".mp3")
@@ -277,6 +277,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/vault":
             return self._json({"secrets": self.app.vault.list(),
                                "audit": self.app.vault.audit_tail(20)})
+        if path == "/api/pronounce":
+            from .pronounce import pronouncer
+            pr = pronouncer(self.app.cfg.data_dir)
+            return self._json({"entries": len(pr.entries), "dictionary": pr.entries})
         if path == "/api/sync":
             from . import sync as _sync
             return self._json({"store_repo": self.app.cfg.store_repo,
@@ -335,6 +339,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._chat()
         if not self._authorized():
             return self._json({"error": "unauthorized"}, 401)
+        if path == "/api/pronounce":
+            try:
+                payload = json.loads(self._body() or b"{}")
+            except Exception:
+                return self._json({"error": "bad json"}, 400)
+            try:
+                from .pronounce import add_word
+                res = add_word(payload.get("word", ""), payload.get("spoken", ""), self.app.cfg.data_dir)
+            except Exception as exc:
+                return self._json({"error": str(exc)}, 400)
+            return self._json(res)
         if path == "/api/secret":
             try:
                 payload = json.loads(self._body() or b"{}")
