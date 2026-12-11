@@ -42,6 +42,7 @@ class App:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.llm = make_llm(cfg)
+        self.agent_llm = self._strong_llm() or self.llm
         self.token = os.environ.get("WEB_TOKEN", "").strip() or secrets.token_urlsafe(12)
         self.notifier = None
         self.sync_info = {}
@@ -129,6 +130,26 @@ class App:
             print("[server] telegram polling started")
             return "started"
 
+    def _strong_llm(self):
+        """Stronger model for tool tasks, read from the vault (Groq / OpenRouter / Cerebras)."""
+        try:
+            from .llm import OpenAICompatLLM
+            for name, base, model in (
+                ("GROQ_API_KEY", "https://api.groq.com/openai/v1", os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")),
+                ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1", os.environ.get("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3.1:free")),
+                ("CEREBRAS_API_KEY", "https://api.cerebras.ai/v1", os.environ.get("CEREBRAS_MODEL", "llama-3.3-70b")),
+            ):
+                try:
+                    key = (self.vault.fill_value(name) or "").strip()
+                except Exception:
+                    key = ""
+                if key:
+                    print(f"[llm] strong model -> {model}")
+                    return OpenAICompatLLM(base, key, model, self.cfg.llm_temperature, label=name.lower())
+        except Exception as exc:
+            print(f"[llm] strong model unavailable: {type(exc).__name__}: {exc}")
+        return None
+
     def fast_reply(self, chat_id: str, text: str) -> str:
         """One short LLM call for plain conversation (no tool loop)."""
         from .loop import SHORT_SYSTEM, needs_tools
@@ -198,7 +219,7 @@ class App:
         sess = self.session(chat_id)
         with sess.lock:
             ctx = self.ctx(sess)
-            loop = AgentLoop(self.llm, ctx, max_steps=self.cfg.max_steps,
+            loop = AgentLoop(self.agent_llm, ctx, max_steps=self.cfg.max_steps,
                              max_observation_chars=self.cfg.max_observation_chars,
                              on_step=on_step, task_label="web",
                              extra_context=self.memory.context_for_task())
