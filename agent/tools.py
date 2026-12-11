@@ -95,6 +95,11 @@ TOOL_SPECS = [
      "description": "Update an account in the registry after you created it, verified it, or hit a wall.",
      "args": {"platform": "string", "status": "string: pending|created|verified|failed|blocked",
               "note": "string, optional", "email": "string, optional"}},
+    {"name": "account_handoff",
+     "description": ("Create a single-use link that shows an account's login details to Ali once "
+                     "(the password is read from the vault when he opens it, never stored in the link). "
+                     "Send him the link. After it is opened once it stops working."),
+     "args": {"platform": "string", "email": "string", "vault_name": "string, optional"}},
     {"name": "account_list", "description": "List every account Sand created (platform, email, status, date).", "args": {}},
     {"name": "ask_owner",
      "description": ("Stop and ask Ali for something only he can give (a phone number, a verification code, a yes/no). "
@@ -611,6 +616,17 @@ def account_update(ctx: ToolContext, platform: str, status: str = "", note: str 
     return {"account": accounts.update(data_dir, platform, status=status, note=note, email=email)}
 
 
+def account_handoff(ctx: ToolContext, platform: str, email: str = "", vault_name: str = "") -> dict:
+    from . import handoff
+    data_dir = getattr(ctx, "data_dir", "") or os.environ.get("DATA_DIR", "data")
+    name = vault_name or (f"{platform} — {email}".strip(" —") if email else platform)
+    res = handoff.create(data_dir, name, email=email, platform=platform)
+    base = os.environ.get("PUBLIC_URL", "").strip() or "https://sand-agent.onrender.com"
+    return {"link": f"{base.rstrip('/')}/handoff?t={res['token']}",
+            "expires_in_minutes": res["expires_in_minutes"],
+            "note": "ابعت الرابط ده لعلي. بيفتح مرة واحدة بس."}
+
+
 def account_list(ctx: ToolContext) -> dict:
     from . import accounts
     data_dir = getattr(ctx, "data_dir", "") or os.environ.get("DATA_DIR", "data")
@@ -713,7 +729,7 @@ REGISTRY = {
     "goals_list": goals_list, "make_tool": make_tool, "use_tool": use_tool,
     "secret_list": secret_list, "secret_use": secret_use, "secret_delete": secret_delete,
     "account_new": account_new, "account_update": account_update, "account_list": account_list,
-    "ask_owner": ask_owner, "pronounce_fix": pronounce_fix,
+    "ask_owner": ask_owner, "pronounce_fix": pronounce_fix, "account_handoff": account_handoff,
     "competitor_watch": competitor_watch, "dub": dub,
     "fs_write": fs_write, "fs_read": fs_read, "fs_list": fs_list,
     "shell_run": shell_run, "finish": finish,

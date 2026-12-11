@@ -58,6 +58,7 @@ class Config:
     sandbox_root: str = ""                # defaults to <data_dir>/sandbox
     # Web server (Render/HF need an open port on free plans)
     port: int = 8080
+    public_url: str = "https://sand-agent.onrender.com"
     store_repo: str = ""
     github_token: str = ""
     vault_key: str = ""
@@ -83,6 +84,7 @@ class Config:
             allow_browser=_env_bool("ALLOW_BROWSER", True),
             data_dir=data_dir,
             port=_env_int("PORT", 8080),
+            public_url=os.environ.get("PUBLIC_URL", "").strip() or "https://sand-agent.onrender.com",
             store_repo=os.environ.get("STORE_REPO", "").strip(),
             github_token=os.environ.get("GITHUB_TOKEN", "").strip(),
             vault_key=os.environ.get("VAULT_KEY", "").strip(),

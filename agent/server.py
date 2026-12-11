@@ -129,6 +129,26 @@ class App:
             print("[server] telegram polling started")
             return "started"
 
+    def fast_reply(self, chat_id: str, text: str) -> str:
+        """One short LLM call for plain conversation (no tool loop)."""
+        from .loop import SHORT_SYSTEM, needs_tools
+        if needs_tools(text):
+            return ""
+        sess = self.session(chat_id)
+        history = [{"role": "user" if m["role"] == "user" else "assistant", "content": m["text"]}
+                   for m in sess.history[-6:]]
+        history.append({"role": "user", "content": text})
+        try:
+            reply = self.llm.chat(SHORT_SYSTEM, history, 0.4).strip()
+        except Exception as exc:
+            print(f"[fast] failed: {type(exc).__name__}: {exc}")
+            return ""
+        if not reply or len(reply) > 700:
+            return ""
+        sess.history.append({"role": "user", "text": text})
+        sess.history.append({"role": "assistant", "text": reply})
+        return reply
+
     def notify(self, text: str) -> bool:
         """Send Ali a message on his channel (Telegram when the bot is up)."""
         fn = self.notifier
@@ -304,6 +324,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "provider": self.app.llm.name,
                                "model": getattr(self.app.llm, "model", ""),
                                "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        if path == "/handoff":
+            return self._handoff_page()
         if not self._authorized():
             return self._send(401, "محتاج رابط فيه المفتاح (k=)".encode(), "text/plain; charset=utf-8")
         if path in ("/", "/index.html"):
@@ -464,6 +486,9 @@ class Handler(BaseHTTPRequestHandler):
                           "error": rec.get("error", ""), "ms": rec.get("ms")})
 
         emit("start", {"chat": chat_id})
+        fast = self.app.fast_reply(chat_id, task)
+        if fast:
+            return emit("final", {"reply": fast, "blocked": "", "steps": 0, "fast": True})
         try:
             result = self.app.run_task(chat_id, task, on_step=on_step)
         except LLMError as exc:
@@ -529,6 +554,37 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             return self._json({"error": str(exc)}, 503)
         return self._json({"reply": reply})
+
+    def _handoff_page(self) -> None:
+        """One-time credentials page. The random token in the URL is the only auth."""
+        from . import handoff
+        import html as _html
+        token = (self._query().get("t") or "").strip()
+        state = handoff.peek(self.app.cfg.data_dir, token) if token else {"ok": False, "reason": "missing"}
+        if not state.get("ok"):
+            reason = {"used": "الرابط ده اتفتح قبل كده ومبقاش صالح.",
+                      "expired": "الرابط ده انتهت صلاحيته.",
+                      "missing": "الرابط ناقص.",
+                      "unknown": "الرابط غير معروف."}.get(state.get("reason"), "الرابط غير صالح.")
+            html = ("<html dir=rtl><meta charset=utf-8><body style='font-family:system-ui;background:#0e1b2c;"
+                    "color:#e8eef7;display:grid;place-items:center;height:100vh;margin:0'>"
+                    f"<div style='text-align:center;max-width:520px'><h2>{reason}</h2>"
+                    "<p>لو محتاج بيانات الدخول، اطلب من سند يبعتلك رابط جديد.</p></div></body></html>")
+            return self._send(410, html.encode(), "text/html; charset=utf-8")
+        res = handoff.redeem(self.app.cfg.data_dir, token, self.app.vault)
+        if not res.get("ok"):
+            html = "<html dir=rtl><meta charset=utf-8><body><h2>حصلت مشكلة، اطلب رابط جديد من سند.</h2></body></html>"
+            return self._send(410, html.encode(), "text/html; charset=utf-8")
+        esc = lambda v: _html.escape(str(v or ""))
+        page = ("<html dir=rtl><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+                "<body style='font-family:system-ui;background:#0e1b2c;color:#e8eef7;display:grid;place-items:center;"
+                "min-height:100vh;margin:0'><div style='max-width:560px;padding:24px;background:#132238;border-radius:16px'>"
+                f"<h2 style='margin:0 0 12px'>بيانات الدخول — {esc(res.get('platform'))}</h2>"
+                "<p style='opacity:.8;margin:0 0 16px'>الرابط ده اتقفل بعد ما تقرأ الصفحة دي. متعملهوش شير.</p>"
+                f"<p style='margin:6px 0'>الإيميل: <b>{esc(res.get('email'))}</b></p>"
+                f"<p style='margin:6px 0'>الباسورد: <b style='font-family:monospace;font-size:18px'>{esc(res.get('password'))}</b></p>"
+                "<p style='opacity:.7;margin-top:16px'>غيّره من إعدادات المنصة لو حبيت.</p></div></body></html>")
+        return self._send(200, page.encode(), "text/html; charset=utf-8")
 
     def _tts(self) -> None:
         try:

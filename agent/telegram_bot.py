@@ -233,6 +233,10 @@ class TelegramBot:
                 self.api("sendChatAction", {"chat_id": chat_id, "action": "typing"})
 
         try:
+            fast = self.app.fast_reply(str(chat_id), task)
+            if fast:
+                self.send_text(chat_id, fast)
+                return
             result = self.app.run_task(str(chat_id), task, on_step=on_step)
         except Exception as exc:
             self.send_text(chat_id, f"حصلت مشكلة: {exc}")
