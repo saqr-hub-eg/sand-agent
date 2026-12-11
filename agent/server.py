@@ -68,6 +68,22 @@ class App:
         self._bot_lock = threading.Lock()
         self._bot_started = False
 
+    def telegram_watchdog(self, interval: int = 60) -> None:
+        """telegram_watchdog: start polling whenever a token becomes available."""
+
+        def _loop():
+            while True:
+                try:
+                    if not self._bot_started:
+                        state = self.start_telegram()
+                        if state == "started":
+                            print("[server] telegram watchdog started polling")
+                except Exception as exc:
+                    print(f"[server] telegram watchdog error: {type(exc).__name__}: {exc}")
+                time.sleep(interval)
+
+        threading.Thread(target=_loop, name="telegram-watchdog", daemon=True).start()
+
     def telegram_info(self) -> dict:
         """Who is the bot? Uses the token the owner stored; the token itself is never returned."""
         tok = (self.cfg.bot_token or "").strip()
@@ -86,7 +102,9 @@ class App:
             res = data.get("result") or {}
             return {"ok": bool(data.get("ok")), "id": res.get("id"),
                     "username": res.get("username"), "name": res.get("first_name"),
-                    "polling": self._bot_started}
+                    "polling": self._bot_started,
+                    "token_source": ("env" if os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+                                     else "vault" if self.cfg.bot_token else "none")}
         except Exception as exc:
             return {"ok": False, "error": type(exc).__name__, "polling": self._bot_started}
 
@@ -97,7 +115,12 @@ class App:
                 return "already"
             tok = (token or self.cfg.bot_token or "").strip()
             if not tok:
-                return "no-token"
+                try:
+                    tok = (self.vault.fill_value(TELEGRAM_TOKEN_NAME) or "").strip()
+                except Exception:
+                    tok = ""
+                if tok:
+                    self.cfg.bot_token = tok
             self.cfg.bot_token = tok
             from .telegram_bot import TelegramBot
             bot = TelegramBot(self.cfg, self)
@@ -531,6 +554,7 @@ def serve(cfg: Config) -> int:
     print(f"[server] listening on 0.0.0.0:{port}  provider={app.llm.name} model={getattr(app.llm, 'model', '')}")
     print(f"[server] web link ready (token hidden): /?k={app.token[:3]}...{app.token[-2:]}")
     app.start_telegram()
+    app.telegram_watchdog()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
