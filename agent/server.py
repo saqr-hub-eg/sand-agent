@@ -279,7 +279,7 @@ class Handler(BaseHTTPRequestHandler):
                                "audit": self.app.vault.audit_tail(20)})
         if path == "/api/sync":
             from . import sync as _sync
-            return self._json({"store_repo": self.cfg.store_repo,
+            return self._json({"store_repo": self.app.cfg.store_repo,
                                "restore": self.sync_info,
                                "dirty": _sync.DIRTY.is_set()})
         if path == "/api/telegram":
