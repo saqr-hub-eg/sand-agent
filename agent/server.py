@@ -195,7 +195,7 @@ class App:
                                "model": os.environ.get("OPENROUTER_MODEL", FREE_OPENROUTER_MODEL)},
                 "cerebras": {"key": keys.get("CEREBRAS_API_KEY", ""),
                              "model": os.environ.get("CEREBRAS_MODEL", "llama-3.3-70b")},
-            })
+            }, last_resort=self.llm)
             print(f"[llm] router ready: {[e['name'] for e in router.entries]}")
             return router
         except Exception as exc:
