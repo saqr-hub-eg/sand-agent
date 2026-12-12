@@ -279,6 +279,15 @@ class TelegramBot:
                         else users.extend_trial(target, days))
                 return self.send_text(chat_id, f"تمام: {info['chat_id']} · {info['plan']} · {info['days']} يوم")
             return self.send_text(chat_id, "الاستخدام: /activate <chat_id> <أيام> أو /trial <chat_id> <أيام>")
+        if text.startswith("/pair"):
+            devices = getattr(self.app, "devices", None)
+            if devices is None:
+                return self.send_text(chat_id, "الربط مش متاح دلوقتي")
+            res = devices.issue_code(chat_id)
+            if not res.get("code"):
+                return self.send_text(chat_id, res.get("error") or "مش قادر أولّد كود دلوقتي")
+            mins = int(res.get("expires_in", 600) // 60)
+            return self.send_text(chat_id, f"كود الربط: {res['code']}\nصالح {mins} دقايق ومبيستخدمش غير مرة واحدة. اكتبه في التطبيق.")
         if text.startswith("/bg"):
             task_text = text[3:].strip()
             if not task_text:
