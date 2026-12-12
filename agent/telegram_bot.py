@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import threading
 import time
 import urllib.error
@@ -40,6 +41,7 @@ class TelegramBot:
         self.state_path = os.path.join(cfg.data_dir, "telegram_state.json")
         self.owner_path = os.path.join(cfg.data_dir, "owner.json")
         self._owner_lock = threading.Lock()
+        self._pending: dict = {}
         self._load_state()
         self._load_owner()
 
@@ -53,12 +55,11 @@ class TelegramBot:
         if owner_id and not self.cfg.allowed_chat_ids:
             self.cfg.allowed_chat_ids = {owner_id}
 
-    def _claim_owner(self, chat_id: int) -> None:
-        """First chat to talk to a bot with no allowlist becomes the owner."""
+    def set_owner(self, chat_id: int) -> dict:
+        """Only called with an explicit instruction (the authenticated web endpoint)."""
         with self._owner_lock:
-            if self.cfg.allowed_chat_ids:
-                return
             self.cfg.allowed_chat_ids = {int(chat_id)}
+            self._pending = {}
             try:
                 os.makedirs(os.path.dirname(self.owner_path) or ".", exist_ok=True)
                 with open(self.owner_path, "w", encoding="utf-8") as fh:
@@ -67,6 +68,29 @@ class TelegramBot:
                 sync.mark_dirty()
             except Exception as exc:
                 print(f"[telegram] owner save failed: {exc}")
+            return {"owner": int(chat_id)}
+
+    def owner_id(self) -> int:
+        ids = sorted(getattr(self.cfg, "allowed_chat_ids", set()) or [])
+        return ids[0] if ids else 0
+
+    def _challenge(self, chat_id: int) -> str:
+        """No owner yet: hand this chat a one-time code instead of trusting it outright."""
+        with self._owner_lock:
+            code = f"{secrets.randbelow(900000) + 100000}"
+            self._pending = {"chat_id": int(chat_id), "code": code,
+                             "expires": time.time() + 900}
+            return code
+
+    def _check_challenge(self, chat_id: int, text: str) -> bool:
+        with self._owner_lock:
+            pending = dict(getattr(self, "_pending", {}) or {})
+        if not pending or pending.get("chat_id") != int(chat_id) or pending.get("expires", 0) < time.time():
+            return False
+        if (text or "").strip() != pending.get("code"):
+            return False
+        self.set_owner(chat_id)
+        return True
 
     # ------------------------------------------------------------------ io
     def _load_state(self) -> None:
@@ -181,7 +205,14 @@ class TelegramBot:
             self._epoch += 1
             epoch = self._epoch
         chat_id = msg["chat"]["id"]
-        self._claim_owner(chat_id)
+        if not self.cfg.allowed_chat_ids:
+            if self._check_challenge(chat_id, msg.get("text") or ""):
+                self.send_text(chat_id, "تمام، اتأكدت. ابعت طلبك.")
+                return
+            code = self._challenge(chat_id)
+            print(f"[telegram] owner challenge for {chat_id}")
+            self.send_text(chat_id, f"كود التأكيد: {code}\nابعت الكود ده هنا في رسالة لوحدها.")
+            return
         if not self.allowed(chat_id):
             self.send_text(chat_id, "البوت ده خاص ومش متاح للاستخدام العام.")
             return
