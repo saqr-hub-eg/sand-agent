@@ -35,6 +35,8 @@ class TelegramBot:
         except Exception:
             pass
         self.offset = 0
+        self._epoch = 0          # bumps on every incoming message
+        self._epoch_lock = threading.Lock()
         self.state_path = os.path.join(cfg.data_dir, "telegram_state.json")
         self._load_state()
 
@@ -143,6 +145,9 @@ class TelegramBot:
         return chat_id in self.cfg.allowed_chat_ids
 
     def handle(self, msg: dict) -> None:
+        with self._epoch_lock:
+            self._epoch += 1
+            epoch = self._epoch
         chat_id = msg["chat"]["id"]
         if not self.allowed(chat_id):
             self.send_text(chat_id, f"الوكيل ده خاص. لو انت علي، ضيف الـchat id ده في ALLOWED_CHAT_IDS: {chat_id}")
@@ -253,11 +258,57 @@ class TelegramBot:
                 f"طلب علي: {caption or 'لخّص الملف وقول أهم النقط.'}")
         self.run_and_reply(chat_id, task, want_voice=False)
 
-    def run_and_reply(self, chat_id: int, task: str, want_voice: bool) -> None:
-        self.api("sendChatAction", {"chat_id": chat_id, "action": "typing"})
-        last = [0.0]
+    # ------------------------------------------------------------- voice
+    def _render_voice(self, text: str, role: str = "sand", lang: str = "ar-EG") -> bytes:
+        out_dir = os.path.join(self.cfg.data_dir, "voice")
+        os.makedirs(out_dir, exist_ok=True)
+        ogg = os.path.join(out_dir, f"v-{int(time.time() * 1000)}.ogg")
+        try:
+            voice.speak(text, ogg, api_key=self.cfg.llm_api_key, lang=lang, role=role or "sand",
+                        data_dir=self.cfg.data_dir)
+        except Exception as exc:
+            print(f"[telegram] speak failed: {type(exc).__name__}: {exc}")
+            mp3 = ogg.replace(".ogg", ".mp3")
+            voice.tts_to_mp3(text, mp3, voice.pick_role_voice(role) if role else voice.pick_voice(lang))
+            voice.mp3_to_ogg_opus(mp3, ogg)
+        with open(ogg, "rb") as fh:
+            data = fh.read()
+        try:
+            os.remove(ogg)
+        except OSError:
+            pass
+        return data
 
-        progress = {"id": None, "n": 0}
+    def send_voice(self, chat_id: int, text: str, lang: str = "ar-EG", role: str = "sand") -> None:
+        data = self._render_voice(text, role, lang)
+        self.api("sendVoice", {"chat_id": chat_id}, files={"voice": ("voice.ogg", data, "audio/ogg")})
+
+    # -------------------------------------------------------------- replies
+    def _placeholder(self, chat_id: int) -> int | None:
+        """A message the user sees immediately, then edited with the real answer."""
+        try:
+            res = self.api("sendMessage", {"chat_id": chat_id, "text": "بكتب…",
+                                           "disable_notification": False})
+            return ((res or {}).get("result") or {}).get("message_id")
+        except Exception:
+            return None
+
+    def _edit(self, chat_id: int, message_id, text: str) -> None:
+        if not message_id:
+            return self.send_text(chat_id, text)
+        try:
+            self.api("editMessageText", {"chat_id": chat_id, "message_id": message_id, "text": text})
+        except Exception:
+            self.send_text(chat_id, text)
+
+    def run_and_reply(self, chat_id: int, task: str, want_voice: bool) -> None:
+        epoch = self._epoch
+        started = time.time()
+        self.api("sendChatAction", {"chat_id": chat_id, "action": "typing"})
+        # Something visible right away, before any model call.
+        message_id = self._placeholder(chat_id)
+        print(f"[telegram] first paint {int((time.time() - started) * 1000)}ms")
+        last = [0.0]
 
         def on_step(rec: dict) -> None:
             now = time.time()
@@ -265,37 +316,22 @@ class TelegramBot:
                 last[0] = now
                 self.api("sendChatAction", {"chat_id": chat_id, "action": "typing"})
             n = rec.get("n") or 0
-            if rec.get("tool") == "finish":
+            if rec.get("tool") == "finish" or n < 2:
                 return
-            line = f"بشتغل… ({n})"
             try:
-                if progress["id"] is None:
-                    res = self.api("sendMessage", {"chat_id": chat_id, "text": line,
-                                                   "disable_notification": True})
-                    progress["id"] = ((res or {}).get("result") or {}).get("message_id")
-                    progress["n"] = n
-                elif n - progress["n"] >= 2:
-                    self.api("editMessageText", {"chat_id": chat_id, "message_id": progress["id"], "text": line})
-                    progress["n"] = n
+                self._edit(chat_id, message_id, f"بشتغل… ({n})")
             except Exception:
                 pass
 
         try:
             fast = self.app.fast_reply(str(chat_id), task)
             if fast:
-                self.send_text(chat_id, fast)
-                return
+                return self._finish(chat_id, message_id, fast, want_voice, epoch, started)
             result = self.app.run_task(str(chat_id), task, on_step=on_step)
         except Exception as exc:
-            self.send_text(chat_id, f"حصلت مشكلة: {exc}")
-            return
-        self.send_text(chat_id, result["final"])
+            return self._edit(chat_id, message_id, f"حصلت مشكلة: {exc}")
         final_text = result["final"] or ""
-        if want_voice or len(final_text) <= 700:
-            try:
-                self.send_voice(chat_id, final_text, role="sand")
-            except Exception as exc:
-                print(f"[telegram] voice failed: {exc}")
+        self._finish(chat_id, message_id, final_text, want_voice, epoch, started)
         for art in result["artifacts"][:4]:
             path = os.path.join(self.cfg.sandbox_root, str(chat_id), art["path"])
             try:
@@ -305,6 +341,33 @@ class TelegramBot:
                     self.send_document(chat_id, path)
             except Exception:
                 pass
+
+    def _finish(self, chat_id: int, message_id, text: str, want_voice: bool, epoch: int,
+                started: float) -> None:
+        """Edit in the answer, then send the voice only if it is ready fast and still current."""
+        holder: dict = {}
+        thread = None
+        if want_voice or len(text) <= 700:
+            def _gen():
+                try:
+                    holder["audio"] = self._render_voice(text, "sand")
+                except Exception as exc:
+                    print(f"[telegram] voice failed: {type(exc).__name__}: {exc}")
+            thread = threading.Thread(target=_gen, daemon=True)
+            thread.start()
+        self._edit(chat_id, message_id, text)
+        print(f"[telegram] reply visible {int((time.time() - started) * 1000)}ms")
+        if thread is not None:
+            thread.join(2.0)                      # أقصى تأخير للصوت ثانيتين
+        audio = holder.get("audio")
+        if audio and self._epoch == epoch:        # رسالة أحدث؟ الفويس القديم يتلغي
+            try:
+                self.api("sendVoice", {"chat_id": chat_id}, files={"voice": ("voice.ogg", audio, "audio/ogg")})
+                print(f"[telegram] voice sent {int((time.time() - started) * 1000)}ms")
+            except Exception as exc:
+                print(f"[telegram] sendVoice failed: {exc}")
+        elif audio:
+            print("[telegram] voice dropped: a newer message arrived")
 
     # ----------------------------------------------------------------- loop
     def run_forever(self) -> None:
