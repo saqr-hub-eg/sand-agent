@@ -46,6 +46,8 @@ class App:
         os.makedirs(cfg.data_dir, exist_ok=True)
         self.vault = Vault(cfg.data_dir)
         self.llm = make_llm(cfg)
+        if hasattr(self.llm, "warm_up"):
+            threading.Thread(target=self.llm.warm_up, daemon=True).start()
         self.agent_llm = self._strong_llm() or self.llm
         self.token = os.environ.get("WEB_TOKEN", "").strip() or secrets.token_urlsafe(12)
         self.notifier = None
