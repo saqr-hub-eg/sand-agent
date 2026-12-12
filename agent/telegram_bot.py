@@ -37,6 +37,8 @@ class TelegramBot:
         except Exception:
             pass
         self.offset = 0
+        self._handled: list = []          # last update ids already answered (kills repeats)
+        self._poll_guard = threading.Lock()
         self._epoch = 0          # bumps on every incoming message
         self._epoch_lock = threading.Lock()
         self.state_path = os.path.join(cfg.data_dir, "telegram_state.json")
@@ -118,15 +120,18 @@ class TelegramBot:
     def _load_state(self) -> None:
         try:
             with open(self.state_path, encoding="utf-8") as fh:
-                self.offset = int(json.load(fh).get("offset", 0))
+                state = json.load(fh)
+            self.offset = int(state.get("offset", 0))
+            self._handled = [int(u) for u in (state.get("handled") or [])][-50:]
         except Exception:
             self.offset = 0
+            self._handled = []
 
     def _save_state(self) -> None:
         try:
             os.makedirs(os.path.dirname(self.state_path) or ".", exist_ok=True)
             with open(self.state_path, "w", encoding="utf-8") as fh:
-                json.dump({"offset": self.offset}, fh)
+                json.dump({"offset": self.offset, "handled": self._handled[-50:]}, fh)
             from . import sync
             sync.mark_dirty()          # لولا كده، أي restart يعيد تشغيل رسايل قديمة
         except Exception as exc:
@@ -501,6 +506,10 @@ class TelegramBot:
             if not updates:
                 return 0
             last = max(int(u.get("update_id") or 0) for u in updates)
+            # a message that just arrived is a real request, not history: answer it
+            newest = max((int((u.get("message") or {}).get("date") or 0) for u in updates), default=0)
+            if newest and (time.time() - newest) < 300:
+                return 0
             if last >= self.offset:
                 skipped = last - self.offset + 1
                 self.offset = last + 1
@@ -512,6 +521,9 @@ class TelegramBot:
         return 0
 
     def run_forever(self) -> None:
+        if not self._poll_guard.acquire(blocking=False):
+            print("[telegram] a poller is already running, not starting a second one")
+            return
         print("[telegram] polling started")
         self._drain_backlog()
         while True:
@@ -521,16 +533,30 @@ class TelegramBot:
                 if not res.get("ok"):
                     time.sleep(5)
                     continue
-                for update in res.get("result", []):
-                    self.offset = update["update_id"] + 1
-                    self._save_state()
-                    msg = update.get("message")
-                    if not msg:
-                        continue
-                    threading.Thread(target=self._safe_handle, args=(msg,), daemon=True).start()
+                self._consume(res.get("result", []))
             except Exception as exc:
                 print(f"[telegram] loop error: {_scrub(exc, self.token)}")
                 time.sleep(5)
+
+    def _consume(self, updates) -> int:
+        """Answer each update once. A repeat of an id we already answered is dropped."""
+        started = 0
+        for update in updates:
+            uid = int(update.get("update_id") or 0)
+            if uid and uid in self._handled:
+                print(f"[telegram] repeated update {uid} skipped")
+                self.offset = max(self.offset, uid + 1)
+                continue
+            if uid:
+                self._handled = (self._handled + [uid])[-50:]
+            self.offset = max(self.offset, int(update.get("update_id") or 0) + 1)
+            self._save_state()
+            msg = update.get("message")
+            if not msg:
+                continue
+            threading.Thread(target=self._safe_handle, args=(msg,), daemon=True).start()
+            started += 1
+        return started
 
     def _safe_handle(self, msg: dict) -> None:
         try:
