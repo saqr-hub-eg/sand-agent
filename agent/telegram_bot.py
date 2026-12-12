@@ -205,17 +205,17 @@ class TelegramBot:
             self._epoch += 1
             epoch = self._epoch
         chat_id = msg["chat"]["id"]
-        if not self.cfg.allowed_chat_ids:
-            if self._check_challenge(chat_id, msg.get("text") or ""):
-                self.send_text(chat_id, "تمام، اتأكدت. ابعت طلبك.")
+        users = getattr(self.app, "users", None)
+        self.app.owner_chat_id()                     # يحدّث قائمة المشرف
+        if users is not None:
+            state = users.check(chat_id, ((msg.get("from") or {}).get("first_name") or ""))
+            if not state.get("allowed"):
+                if state.get("reason") == "daily_limit":
+                    self.send_text(chat_id, f"وصلت لحد الرسايل النهاردة ({state.get('limit')}). كلمني بكرة.")
+                else:
+                    self.send_text(chat_id, "التجربة المجانية (٣ أيام) خلصت. شكرًا إنك جربت سند.")
                 return
-            code = self._challenge(chat_id)
-            print(f"[telegram] owner challenge for {chat_id}")
-            self.send_text(chat_id, f"كود التأكيد: {code}\nابعت الكود ده هنا في رسالة لوحدها.")
-            return
-        if not self.allowed(chat_id):
-            self.send_text(chat_id, "البوت ده خاص ومش متاح للاستخدام العام.")
-            return
+            users.spend(chat_id)
         text = (msg.get("text") or "").strip()
         if text.startswith("/"):
             return self.command(chat_id, text)
@@ -230,6 +230,21 @@ class TelegramBot:
         self.run_and_reply(chat_id, text, want_voice=False)
 
     def command(self, chat_id: int, text: str) -> None:
+        users = getattr(self.app, "users", None)
+        if users is not None and users.is_admin(chat_id) and text.startswith(("/users", "/activate", "/trial")):
+            parts = text.split()
+            if text.startswith("/users"):
+                rows = users.list_users(20)
+                lines = [f"{r['chat_id']} · {r['plan']} · باقي {r['days_left']} يوم · {r['used_today']}/{users.daily_messages} النهاردة"
+                         for r in rows] or ["مفيش مستخدمين لسه"]
+                return self.send_text(chat_id, "\n".join(lines))
+            if len(parts) >= 2 and parts[1].lstrip("-").isdigit():
+                target = int(parts[1])
+                days = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else (30 if text.startswith("/activate") else 3)
+                info = (users.activate(target, days) if text.startswith("/activate")
+                        else users.extend_trial(target, days))
+                return self.send_text(chat_id, f"تمام: {info['chat_id']} · {info['plan']} · {info['days']} يوم")
+            return self.send_text(chat_id, "الاستخدام: /activate <chat_id> <أيام> أو /trial <chat_id> <أيام>")
         if text.startswith("/bg"):
             task_text = text[3:].strip()
             if not task_text:
