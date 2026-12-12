@@ -21,7 +21,7 @@ from .tool_library import ToolLibrary
 from .vault import Vault
 from .config import TELEGRAM_TOKEN_NAME
 from .vault import VaultError
-from .llm import LLMError, make_llm
+from .llm import FREE_OPENROUTER_MODEL, LLMError, make_llm
 from .loop import AgentLoop
 from .sandbox import Sandbox
 from .tools import ToolContext
@@ -41,6 +41,10 @@ class Session:
 class App:
     def __init__(self, cfg: Config):
         self.cfg = cfg
+        # The vault has to exist before anything reads provider keys from it
+        # (the free router does), otherwise the router silently never builds.
+        os.makedirs(cfg.data_dir, exist_ok=True)
+        self.vault = Vault(cfg.data_dir)
         self.llm = make_llm(cfg)
         self.agent_llm = self._strong_llm() or self.llm
         self.token = os.environ.get("WEB_TOKEN", "").strip() or secrets.token_urlsafe(12)
@@ -56,10 +60,8 @@ class App:
         self.sessions: dict = {}
         self.sessions_lock = threading.Lock()
         self.tts_cache: dict = {}
-        os.makedirs(cfg.data_dir, exist_ok=True)
         self.memory = Memory(cfg.data_dir)
         self.lib = ToolLibrary(self.memory, cfg.data_dir)
-        self.vault = Vault(cfg.data_dir)
         self.queue = TaskQueue(cfg.data_dir, lambda task: self.run_task(task["chat"], task["text"]))
         try:
             from . import sync as _sync
@@ -144,7 +146,7 @@ class App:
                 "groq": {"key": keys.get("GROQ_API_KEY", ""),
                          "model": os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")},
                 "openrouter": {"key": keys.get("OPENROUTER_API_KEY", ""),
-                               "model": os.environ.get("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3.1:free")},
+                               "model": os.environ.get("OPENROUTER_MODEL", FREE_OPENROUTER_MODEL)},
                 "cerebras": {"key": keys.get("CEREBRAS_API_KEY", ""),
                              "model": os.environ.get("CEREBRAS_MODEL", "llama-3.3-70b")},
             })
@@ -175,7 +177,7 @@ class App:
                 d = credits.get("data") or {}
                 total = d.get("total_credits", 0)
                 used = d.get("total_usage", 0)
-                model = os.environ.get("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3.1:free")
+                model = os.environ.get("OPENROUTER_MODEL", FREE_OPENROUTER_MODEL)
                 pricing = None
                 try:
                     models = _get("https://openrouter.ai/api/v1/models").get("data") or []
@@ -193,6 +195,18 @@ class App:
                                                "policy": "allow_fallbacks=false, data_collection=deny"}
             except Exception as exc:
                 out["checks"]["openrouter"] = {"error": type(exc).__name__ + ": " + str(exc)[:120]}
+        probes = []
+        for entry in getattr(self.agent_llm, "entries", []) or []:
+            started = time.time()
+            try:
+                reply = entry["llm"].chat("أجب بكلمة واحدة فقط.",
+                                          [{"role": "user", "content": "قول: تمام"}], 0.0)
+                probes.append({"provider": entry["name"], "model": entry["model"], "ok": True,
+                               "reply": (reply or "")[:40], "seconds": round(time.time() - started, 2)})
+            except Exception as exc:
+                probes.append({"provider": entry["name"], "model": entry["model"], "ok": False,
+                               "error": type(exc).__name__ + ": " + str(exc)[:160]})
+        out["checks"]["providers"] = probes
         try:
             reply = self.agent_llm.chat("أجب بكلمة واحدة فقط.", [{"role": "user", "content": "قول: تمام"}], 0.0)
             out["checks"]["live_call"] = {"reply": (reply or "")[:40],
@@ -297,7 +311,8 @@ class App:
             return voice.transcribe_with_groq(audio, "voice.ogg", self.cfg.llm_api_key)
         raise RuntimeError("الصوت محتاج مفتاح Gemini أو Groq مجاني عشان يتفرّغ")
 
-    def tts(self, text: str, lang: str = "ar-EG", role: str = "") -> bytes:
+    def tts(self, text: str, lang: str = "ar-EG", role: str = "") -> tuple:
+        """Returns (audio_bytes, mime_type) so the caller never guesses the format."""
         key = (text[:300], lang, role)
         if key in self.tts_cache:
             return self.tts_cache[key]
@@ -312,10 +327,11 @@ class App:
             out = fallback
         with open(out, "rb") as fh:
             data = fh.read()
+        result = (data, "audio/ogg" if out.endswith(".ogg") else "audio/mpeg")
         if len(self.tts_cache) > 24:
             self.tts_cache.clear()
-        self.tts_cache[key] = data
-        return data
+        self.tts_cache[key] = result
+        return result
 
 
 # --------------------------------------------------------------------- HTTP
@@ -676,10 +692,10 @@ class Handler(BaseHTTPRequestHandler):
         if not text:
             return self._json({"error": "empty"}, 400)
         try:
-            data = self.app.tts(text, payload.get("lang") or "ar-EG", payload.get("role") or "")
+            data, mime = self.app.tts(text, payload.get("lang") or "ar-EG", payload.get("role") or "")
         except Exception as exc:
             return self._json({"error": str(exc)}, 503)
-        return self._send(200, data, "audio/ogg" if out.endswith(".ogg") else "audio/mpeg")
+        return self._send(200, data, mime)
 
 
 def serve(cfg: Config) -> int:
