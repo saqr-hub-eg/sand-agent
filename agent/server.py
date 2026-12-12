@@ -18,7 +18,7 @@ from .config import Config
 from .memory import Memory
 from .queue import TaskQueue
 from .tool_library import ToolLibrary
-from .users import Users
+from .users import Devices, Users
 from .vault import Vault
 from .config import TELEGRAM_TOKEN_NAME
 from .vault import VaultError
@@ -82,6 +82,7 @@ class App:
         self.memory = Memory(cfg.data_dir)
         self._memories: dict = {}
         # "ali" is the owner's web session: free forever, no cap, same as the owner chat
+        self.devices = Devices(cfg.data_dir)
         self.users = Users(cfg.data_dir, admin_ids=set(cfg.allowed_chat_ids or set()) | {"ali"},
                            owner_getter=self.owner_chat_id)
         self.lib = ToolLibrary(self.memory, cfg.data_dir)
@@ -668,6 +669,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/tg/log":
             bot = getattr(self.app, "_bot", None)
             return self._json({"log": (bot.msg_log if bot else [])[-40:]})
+        if path == "/api/devices":
+            chat = self._query().get("chat")
+            return self._json({"devices": self.app.devices.list_devices(chat)})
         if path == "/api/users":
             return self._json({"users": self.app.users.list_users(50)})
         if path == "/api/tg/status":
@@ -734,6 +738,31 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/chat":
             return self._chat()
+        if path == "/api/pair/redeem":
+            try:
+                payload = json.loads(self._body() or b"{}")
+            except Exception:
+                return self._json({"error": "bad json"}, 400)
+            res = self.app.devices.redeem(payload.get("code", ""), payload.get("label", ""))
+            return self._json(res, 200 if res.get("token") else 400)
+        if path == "/api/pair":
+            if not self._authorized():
+                return self._json({"error": "unauthorized"}, 401)
+            try:
+                payload = json.loads(self._body() or b"{}")
+            except Exception:
+                payload = {}
+            res = self.app.devices.issue_code(payload.get("chat") or "ali")
+            return self._json(res, 200 if res.get("code") else 429)
+        if path == "/api/devices/revoke":
+            if not self._authorized():
+                return self._json({"error": "unauthorized"}, 401)
+            try:
+                payload = json.loads(self._body() or b"{}")
+            except Exception:
+                payload = {}
+            res = self.app.devices.revoke(payload.get("device_id", ""), payload.get("chat"))
+            return self._json(res, 200 if res.get("revoked") else 404)
         if not self._authorized():
             return self._json({"error": "unauthorized"}, 401)
         if path == "/api/pronounce":
@@ -860,8 +889,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         return self._json({"error": "not found"}, 404)
 
+    def _device(self) -> dict:
+        """The device token on this request, if any (header or ?dt=)."""
+        q = self._query()
+        token = (self.headers.get("X-Device-Token") or q.get("dt") or "").strip()
+        return self.app.devices.resolve(token) if token else {}
+
     def _chat(self) -> None:
-        if not self._authorized():
+        device = self._device()
+        if not device and not self._authorized():
             return self._json({"error": "unauthorized"}, 401)
         try:
             payload = json.loads(self._body() or b"{}")
@@ -870,7 +906,7 @@ class Handler(BaseHTTPRequestHandler):
         task = (payload.get("text") or "").strip()
         if not task:
             return self._json({"error": "empty"}, 400)
-        chat_id = (payload.get("chat") or self._chat_id())[:40]
+        chat_id = (device.get("chat") or payload.get("chat") or self._chat_id())[:40]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
