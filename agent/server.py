@@ -317,7 +317,11 @@ class App:
             return ""                      # corrections go through the full loop so they get saved
         sess = self.session(chat_id)
         rules = self.memory_for(chat_id).rules_text()
-        system = SHORT_SYSTEM + (("\n\n# قواعد المستخدم (إلزامية)\n" + rules) if rules else "")
+        system = SHORT_SYSTEM
+        if not self.is_owner(chat_id):
+            system = system.replace("علي", "المستخدم")
+        if rules:
+            system += "\n\n# قواعد المستخدم (إلزامية)\n" + rules
         history = [{"role": "user" if m["role"] == "user" else "assistant", "content": m["text"]}
                    for m in sess.history[-6:]]
         history.append({"role": "user", "content": text})
@@ -454,7 +458,7 @@ class App:
         tail = sess.history[-8:]
         lines = []
         for item in tail:
-            who = "علي" if item["role"] == "user" else "أنت"
+            who = ("علي" if self.is_owner(sess.chat_id) else "المستخدم") if item["role"] == "user" else "أنت"
             lines.append(f"{who}: {item['text'][:600]}")
         return "سياق المحادثة السابقة (مش جزء من المهمة الجديدة):\n" + "\n".join(lines) + "\n\nالمهمة الجديدة:\n"
 
@@ -494,7 +498,8 @@ class App:
                              max_observation_chars=self.cfg.max_observation_chars,
                              on_step=on_step, task_label="web",
                              extra_context=(self.memory_for(chat_id).context_for_task()
-                                            + self._profile_context()))
+                                            + self._profile_context()),
+                             owner=self.is_owner(chat_id))
             try:
                 result = loop.run(prefix + task)
             finally:
