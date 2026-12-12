@@ -129,6 +129,24 @@ def _first_json_object(text: str) -> str | None:
     return None
 
 
+FOREIGN_SCRIPT = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
+                                r"\u0400-\u04ff\u0370-\u03ff\u0900-\u097f\u0590-\u05ff]")
+
+
+def review_issues(final: str, context: str) -> list:
+    """Cheap checks on the answer before the user sees it: no foreign letters, no invented numbers."""
+    issues = []
+    text = final or ""
+    if FOREIGN_SCRIPT.search(text):
+        issues.append("فيه حروف من لغة تانية وسط الكلام العربي")
+    numbers = {n for n in re.findall(r"\d+", text) if len(n) > 1}
+    known = set(re.findall(r"\d+", context or ""))
+    missing = sorted(n for n in numbers if n not in known)
+    if missing:
+        issues.append("أرقام مش موجودة في أي نتيجة أداة: " + ", ".join(missing[:5]))
+    return issues
+
+
 class AgentLoop:
     def __init__(self, llm, ctx: ToolContext, max_steps: int = 14, max_observation_chars: int = 4000,
                  on_step=None, trace_dir: str | None = None, task_label: str = "task",
@@ -213,6 +231,33 @@ class AgentLoop:
         if not final:
             final = ("وصلت لأقصى عدد خطوات من غير ما أخلص المهمة. "
                      f"آخر خطوة كانت: {steps[-1].get('tool') if steps else 'لا شيء'}.")
+        # مراجعة ذاتية: نداء تصحيح واحد بس، ولو مفيش مشكلة مفيش نداء زيادة
+        context_text = " ".join(str(m.get("content", "")) for m in messages)
+        issues = review_issues(final, context_text)
+        if issues and not self.ctx.finished and steps:
+            t0 = time.time()
+            messages.append({"role": "assistant", "content": json.dumps({"final": final}, ensure_ascii=False)[:2000]})
+            messages.append({"role": "user", "content":
+                             "SYSTEM: قبل ما ترد للمستخدم، الإجابة فيها مشاكل: " + "؛ ".join(issues) +
+                             ". صحّحها: يا تحقق بالأداة ويبقى الرقم من النتيجة، يا تشيل الرقم، "
+                             'يا تقول إنك مش متأكد. رد بـJSON واحد بس: {"final": "..."}.'})
+            try:
+                raw = self.llm.chat(system, messages)
+                action, _ = None, None
+                action = parse_action(raw)
+                fixed = str((action or {}).get("final") or "").strip()
+                if fixed:
+                    still = review_issues(fixed, context_text + " " + fixed)
+                    final = fixed
+                    issues = still
+            except Exception as exc:
+                print(f"[loop] review pass failed: {type(exc).__name__}: {exc}")
+            record = {"event": "review", "n": len(steps) + 1, "tool": None,
+                      "thought": "مراجعة قبل الرد: " + ("؛ ".join(issues) if issues else "اتصلحت"),
+                      "ok": not issues, "ms": int((time.time() - t0) * 1000)}
+            steps.append(record)
+            self._trace(record)
+            self._notify(record)
         if not ok:
             try:
                 failed = [s for s in steps if s.get("ok") is False]
