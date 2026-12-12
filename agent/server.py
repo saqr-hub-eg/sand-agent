@@ -81,7 +81,8 @@ class App:
         self.tts_cache: dict = {}
         self.memory = Memory(cfg.data_dir)
         self._memories: dict = {}
-        self.users = Users(cfg.data_dir, admin_ids=cfg.allowed_chat_ids or set())
+        # "ali" is the owner's web session: free forever, no cap, same as the owner chat
+        self.users = Users(cfg.data_dir, admin_ids=set(cfg.allowed_chat_ids or set()) | {"ali"})
         self.lib = ToolLibrary(self.memory, cfg.data_dir)
         self.queue = TaskQueue(cfg.data_dir,
                                lambda task: self.run_task(task["chat"], task["text"]),
@@ -407,7 +408,7 @@ class App:
             try:
                 oid = bot.owner_id()
                 if oid:
-                    self.users.admin_ids = {oid}
+                    self.users.admin_ids = {oid, "ali"}
                     return oid
             except Exception:
                 pass
