@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 
 def _dirty() -> None:
@@ -37,7 +38,10 @@ DEFAULT_PROFILE = """# ملف علي (يتحدّث تلقائيًا)
 
 class Memory:
     def __init__(self, data_dir: str, user: str = "ali"):
-        self.dir = os.path.join(data_dir, "memory")
+        safe = re.sub(r"[^0-9a-zA-Z_-]", "", str(user or "ali"))[:40] or "ali"
+        base = os.path.join(data_dir, "memory")
+        # The owner keeps the original folder; every other chat gets its own sealed one.
+        self.dir = base if safe == "ali" else os.path.join(base, "users", safe)
         os.makedirs(os.path.join(self.dir, "notes"), exist_ok=True)
         self.user = user
         self.profile_path = os.path.join(self.dir, "profile.md")
@@ -45,7 +49,8 @@ class Memory:
         self.tools_path = os.path.join(self.dir, "tools.json")
         self.notes_path = os.path.join(self.dir, "notes", "log.md")
         if not os.path.exists(self.profile_path):
-            self._write(self.profile_path, DEFAULT_PROFILE)
+            self._write(self.profile_path,
+                        DEFAULT_PROFILE if safe == "ali" else "# ملف مستخدم\n\n## مين هو\n- (يتسجل من كلامه)\n")
         for path, default in ((self.goals_path, {"goals": []}), (self.tools_path, {"tools": []})):
             if not os.path.exists(path):
                 self._write(path, json.dumps(default, ensure_ascii=False, indent=2))
