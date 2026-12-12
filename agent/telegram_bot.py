@@ -38,7 +38,35 @@ class TelegramBot:
         self._epoch = 0          # bumps on every incoming message
         self._epoch_lock = threading.Lock()
         self.state_path = os.path.join(cfg.data_dir, "telegram_state.json")
+        self.owner_path = os.path.join(cfg.data_dir, "owner.json")
+        self._owner_lock = threading.Lock()
         self._load_state()
+        self._load_owner()
+
+    def _load_owner(self) -> None:
+        """The owner's chat id, learned from his first message and kept on disk."""
+        try:
+            with open(self.owner_path, encoding="utf-8") as fh:
+                owner_id = int(json.load(fh).get("chat_id") or 0)
+        except Exception:
+            owner_id = 0
+        if owner_id and not self.cfg.allowed_chat_ids:
+            self.cfg.allowed_chat_ids = {owner_id}
+
+    def _claim_owner(self, chat_id: int) -> None:
+        """First chat to talk to a bot with no allowlist becomes the owner."""
+        with self._owner_lock:
+            if self.cfg.allowed_chat_ids:
+                return
+            self.cfg.allowed_chat_ids = {int(chat_id)}
+            try:
+                os.makedirs(os.path.dirname(self.owner_path) or ".", exist_ok=True)
+                with open(self.owner_path, "w", encoding="utf-8") as fh:
+                    json.dump({"chat_id": int(chat_id), "at": time.strftime("%Y-%m-%d %H:%M")}, fh)
+                from . import sync
+                sync.mark_dirty()
+            except Exception as exc:
+                print(f"[telegram] owner save failed: {exc}")
 
     # ------------------------------------------------------------------ io
     def _load_state(self) -> None:
@@ -87,6 +115,10 @@ class TelegramBot:
         """Message Ali on his own chat (the allowlisted one)."""
         ids = sorted(getattr(self.cfg, "allowed_chat_ids", set()) or [])
         if not ids:
+            self._load_owner()
+            ids = sorted(getattr(self.cfg, "allowed_chat_ids", set()) or [])
+        if not ids:
+            print("[telegram] notify_owner: no owner chat id yet")
             return False
         for chat_id in ids:
             self.send_text(chat_id, text)
@@ -149,8 +181,9 @@ class TelegramBot:
             self._epoch += 1
             epoch = self._epoch
         chat_id = msg["chat"]["id"]
+        self._claim_owner(chat_id)
         if not self.allowed(chat_id):
-            self.send_text(chat_id, f"الوكيل ده خاص. لو انت علي، ضيف الـchat id ده في ALLOWED_CHAT_IDS: {chat_id}")
+            self.send_text(chat_id, "البوت ده خاص ومش متاح للاستخدام العام.")
             return
         text = (msg.get("text") or "").strip()
         if text.startswith("/"):
