@@ -345,6 +345,43 @@ class App:
                 print(f"[queue] telegram delivery failed: {exc}")
         print(f"[queue] task {task.get('id')} finished ({task.get('status')}) for chat {chat}")
 
+    def _profile_context(self) -> str:
+        prof = self.agent_profile()
+        if not prof.get("filled"):
+            return ""
+        return ("\n\nبيانات سند الثابتة للتسجيل في المواقع (استخدمها زي ما هي من غير ما تسأل):\n"
+                f"الاسم: {prof['display_name'] or 'سند'}\nتاريخ الميلاد: {prof['birth_date']}\n"
+                f"الجنس: {prof['gender']}\n")
+
+    def agent_profile(self) -> dict:
+        """The identity Sand uses when it signs itself up somewhere. Empty until Ali sets it."""
+        path = os.path.join(self.cfg.data_dir, "agent_profile.json")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        return {"display_name": data.get("display_name", ""),
+                "birth_date": data.get("birth_date", ""),
+                "gender": data.get("gender", ""),
+                "email": data.get("email", ""),
+                "filled": bool(data.get("birth_date") and data.get("gender"))}
+
+    def set_agent_profile(self, **fields) -> dict:
+        path = os.path.join(self.cfg.data_dir, "agent_profile.json")
+        current = self.agent_profile()
+        for key in ("display_name", "birth_date", "gender", "email"):
+            if fields.get(key):
+                current[key] = str(fields[key])[:60]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(current, fh, ensure_ascii=False, indent=1)
+        try:
+            from . import sync
+            sync.mark_dirty()
+        except Exception:
+            pass
+        return self.agent_profile()
+
     def notify(self, text: str) -> bool:
         """Send Ali a message on his channel (Telegram when the bot is up)."""
         fn = self.notifier
@@ -436,7 +473,8 @@ class App:
             loop = AgentLoop(self.agent_llm, ctx, max_steps=self.cfg.max_steps,
                              max_observation_chars=self.cfg.max_observation_chars,
                              on_step=on_step, task_label="web",
-                             extra_context=self.memory_for(chat_id).context_for_task())
+                             extra_context=(self.memory_for(chat_id).context_for_task()
+                                            + self._profile_context()))
             try:
                 result = loop.run(prefix + task)
             finally:
@@ -594,6 +632,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"chat_model": {"provider": self.app.llm.name,
                                               "model": getattr(self.app.llm, "model", "")},
                                "task_router": desc})
+        if path == "/api/agent/profile":
+            return self._json(self.app.agent_profile())
         if path == "/api/tg/log":
             bot = getattr(self.app, "_bot", None)
             return self._json({"log": (bot.msg_log if bot else [])[-40:]})
@@ -696,6 +736,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": str(exc)}, 400)
             info["text"] = info["text"][:400]
             return self._json(info)
+        if path == "/api/agent/profile":
+            try:
+                payload = json.loads(self._body() or b"{}")
+            except Exception:
+                return self._json({"error": "bad json"}, 400)
+            return self._json(self.app.set_agent_profile(**payload))
         if path == "/api/users/activate":
             try:
                 payload = json.loads(self._body() or b"{}")
