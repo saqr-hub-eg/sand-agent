@@ -48,6 +48,7 @@ class Memory:
         self.goals_path = os.path.join(self.dir, "goals.json")
         self.tools_path = os.path.join(self.dir, "tools.json")
         self.notes_path = os.path.join(self.dir, "notes", "log.md")
+        self.rules_path = os.path.join(self.dir, "rules.md")
         if not os.path.exists(self.profile_path):
             self._write(self.profile_path,
                         DEFAULT_PROFILE if safe == "ali" else "# ملف مستخدم\n\n## مين هو\n- (يتسجل من كلامه)\n")
@@ -88,6 +89,25 @@ class Memory:
         with open(self.notes_path, "a", encoding="utf-8") as fh:
             fh.write(f"- [{stamp}] ({kind}) {text.strip()}\n")
         return {"saved": True, "path": "memory/notes/log.md"}
+
+    def add_rule(self, text: str) -> dict:
+        """A standing rule from this user's own correction. Never leaves this memory folder."""
+        _dirty()
+        line = "- " + re.sub(r"\s+", " ", (text or "").strip())[:300]
+        if not line.strip("- "):
+            return {"saved": False, "reason": "empty"}
+        existing = self._read(self.rules_path)
+        if line.lower() in existing.lower():
+            return {"saved": False, "reason": "already"}
+        with open(self.rules_path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+        return {"saved": True, "path": "memory/rules.md"}
+
+    def rules_text(self, limit_chars: int = 1500) -> str:
+        text = self._read(self.rules_path).strip()
+        if not text:
+            return ""
+        return text[-limit_chars:]
 
     def recent_notes(self, limit: int = 12) -> str:
         lines = [l for l in self._read(self.notes_path).splitlines() if l.strip()]
@@ -184,8 +204,45 @@ class Memory:
     def context_for_task(self) -> str:
         return ("\n\n# ذاكرة سند الدائمة (اقرأها واستخدمها، مش جزء من المهمة)\n"
                 "## ملف علي\n" + self.profile().strip() +
+                "\n\n## قواعد المستخدم (إلزامية — دي تصحيحاته السابقة، التزم بها)\n" +
+                (self.rules_text() or "(لسه مفيش قواعد)") +
                 "\n\n## الأهداف الحالية\n" + self.goals_text() +
                 "\n\n## أدوات بنيتها قبل كده\n" + self.tools_text() +
                 "\n\n## آخر الملاحظات\n" + (self.recent_notes() or "(فاضي)") +
                 "\n\n## دروس من مهام فشلت (اقراها قبل أي مهمة مشابهة)\n" +
                 (self.lessons() or "(لسه مفيش فشل مسجل)"))
+
+
+# ------------------------------------------------------------ التعلّم من التصحيح
+_CORRECTION_MARKERS = (
+    "غلط", "مش صح", "مش مظبوط", "مش كده", "مش كدا", "لا مش", "بالعكس", "تصحيح", "صحح",
+    "قصدي", "انا مش", "أنا مش", "مش من", "مش اسمي", "اسمي مش", "الاسم الصح", "الصح هو",
+    "بلاش", "متكتبش", "متحفظش", "مش عايز", "مش عاوز", "خليها", "خلي بالك",
+    "wrong", "not correct", "correction",
+)
+_STYLE_HINTS = ("بالعامية", "بالمصري", "بالفصحى", "اقصر", "أقصر", "اطول", "أطول",
+                "متكتبش", "بلاش", "بصيغة", "بأسلوب", "مش عايز كلام كتير")
+
+
+def detect_correction(text: str) -> str:
+    """The rule to keep from a correction, or "" when the message is not one."""
+    t = re.sub(r"\s+", " ", (text or "").strip())
+    if not t or len(t) > 600:
+        return ""
+    low = t.lower()
+    if not any(m in low for m in _CORRECTION_MARKERS):
+        return ""
+    if t.startswith(("إيه", "ايه", "ليه", "هل", "ازاي", "إزاي")) and "؟" in t:
+        return ""
+    kind = "أسلوب" if any(h in t for h in _STYLE_HINTS) else "معلومة"
+    return f"[{kind}] {t[:300]}"
+
+
+def correction_line(rule: str) -> str:
+    body = rule.split("]", 1)[-1].strip() if rule.startswith("[") else rule
+    return f"سجّلت: {body}"
+
+
+def rule_present(rules_text: str, rule: str) -> bool:
+    body = rule.split("]", 1)[-1].strip().lower()
+    return bool(body) and body in (rules_text or "").lower()
