@@ -22,7 +22,7 @@ from .users import Users
 from .vault import Vault
 from .config import TELEGRAM_TOKEN_NAME
 from .vault import VaultError
-from .llm import FREE_OPENROUTER_MODEL, LLMError, make_llm
+from .llm import FREE_OPENROUTER_MODEL, LLMError, friendly_error, make_llm
 from .loop import AgentLoop
 from .sandbox import Sandbox
 from .tools import ToolContext
@@ -327,6 +327,10 @@ class App:
             return ""
         sess.history.append({"role": "user", "text": text})
         sess.history.append({"role": "assistant", "text": reply})
+        try:                                        # the short path counts against the daily cap too
+            self.users.spend(chat_id)
+        except Exception:
+            pass
         return reply
 
     def task_finished(self, task: dict) -> None:
@@ -859,9 +863,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             result = self.app.run_task(chat_id, task, on_step=on_step)
         except LLMError as exc:
-            return emit("error", {"message": f"الموديل رفض أو مش متاح: {exc}"})
+            print("[llm] " + str(exc)[:300])
+            return emit("final", {"reply": friendly_error(exc), "blocked": "busy", "steps": 0,
+                                  "seconds": 0.0, "artifacts": []})
         except Exception as exc:
-            return emit("error", {"message": f"{type(exc).__name__}: {exc}"})
+            print("[err] " + type(exc).__name__ + ": " + str(exc)[:300])
+            return emit("final", {"reply": friendly_error(exc), "blocked": "error", "steps": 0,
+                                  "seconds": 0.0, "artifacts": []})
         emit("final", {"reply": result["final"], "blocked": result.get("blocked", ""), "steps": len(result["steps"]),
                        "seconds": result["seconds"],
                        "artifacts": [{"path": a["path"], "kind": a["kind"]} for a in result["artifacts"]]})
