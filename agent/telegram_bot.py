@@ -399,6 +399,7 @@ class TelegramBot:
     # -------------------------------------------------------------- replies
     def _placeholder(self, chat_id: int) -> int | None:
         """A message the user sees immediately, then edited with the real answer."""
+        self._record("out", chat_id, "بكتب…")
         try:
             res = self.api("sendMessage", {"chat_id": chat_id, "text": "بكتب…",
                                            "disable_notification": False})
@@ -407,6 +408,7 @@ class TelegramBot:
             return None
 
     def _edit(self, chat_id: int, message_id, text: str) -> None:
+        self._record("out", chat_id, text)
         if not message_id:
             return self.send_text(chat_id, text)
         try:
