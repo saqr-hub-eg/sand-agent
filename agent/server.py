@@ -691,6 +691,23 @@ class Handler(BaseHTTPRequestHandler):
         text = (payload.get("text") or "").strip()
         if not text:
             return self._json({"error": "empty"}, 400)
+        if payload.get("fast"):
+            # In a live camera call the Gemini voice takes ~30s per sentence; edge-tts
+            # answers in 1-7s, so the call asks for it explicitly. Chat keeps Achird.
+            import tempfile
+            mp3 = tempfile.mktemp(suffix=".mp3")
+            try:
+                voice.tts_to_mp3(text[:400], mp3, voice.pick_role_voice(payload.get("role") or "sand"))
+                with open(mp3, "rb") as fh:
+                    fast_data = fh.read()
+            except Exception as exc:
+                return self._json({"error": "fast tts: " + str(exc)[:120]}, 503)
+            finally:
+                try:
+                    os.remove(mp3)
+                except OSError:
+                    pass
+            return self._send(200, fast_data, "audio/mpeg")
         try:
             data, mime = self.app.tts(text, payload.get("lang") or "ar-EG", payload.get("role") or "")
         except Exception as exc:
