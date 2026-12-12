@@ -299,8 +299,9 @@ class RouterLLM(BaseLLM):
     - a 429 (rate limit) may move to the next free provider, and if none is left the task fails
     """
 
-    def __init__(self, entries: list):
+    def __init__(self, entries: list, last_resort=None):
         self.entries = entries
+        self.last_resort = last_resort      # the chat model, used only when every free provider is out
         self.name = "router"
         self.supports_vision = False
         self.last_used = ""
@@ -312,6 +313,7 @@ class RouterLLM(BaseLLM):
     def describe(self) -> dict:
         return {"chain": [{"provider": e["name"], "model": e["model"], "policy": e.get("policy", "")}
                           for e in self.entries],
+                "last_resort": (getattr(self.last_resort, "name", "") if self.last_resort else ""),
                 "fail_closed_on": "402 payment_required",
                 "last_used": self.last_used}
 
@@ -332,10 +334,18 @@ class RouterLLM(BaseLLM):
             except Exception as exc:
                 errors.append(f"{entry['name']}: {type(exc).__name__}")
                 continue
+        if self.last_resort is not None:
+            try:
+                out = self.last_resort.chat(system, messages, temperature)
+                self.last_used = f"last-resort:{getattr(self.last_resort, 'name', 'chat')}"
+                print("[llm] every free provider is out - answered by the chat model")
+                return out
+            except Exception as exc:
+                errors.append(f"last-resort: {type(exc).__name__}")
         raise LLMError("كل المزودين المجانيين غير متاحين دلوقتي: " + "; ".join(errors))
 
 
-def build_router(providers: dict) -> RouterLLM:
+def build_router(providers: dict, last_resort=None) -> RouterLLM:
     """providers: {"groq": {"key":..., "model":...}, "openrouter": {...}, "cerebras": {...}}"""
     entries = []
     groq = providers.get("groq") or {}
@@ -360,4 +370,4 @@ def build_router(providers: dict) -> RouterLLM:
                                                cerebras["model"], 0.3, label="cerebras")})
     if not entries:
         raise LLMError("no free provider configured")
-    return RouterLLM(entries)
+    return RouterLLM(entries, last_resort=last_resort)
