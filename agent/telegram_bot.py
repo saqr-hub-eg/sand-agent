@@ -230,6 +230,13 @@ class TelegramBot:
         self.run_and_reply(chat_id, text, want_voice=False)
 
     def command(self, chat_id: int, text: str) -> None:
+        if text.startswith("/bg"):
+            task_text = text[3:].strip()
+            if not task_text:
+                return self.send_text(chat_id, "اكتب المهمة بعد الأمر: /bg لخص لي الملف الفلاني")
+            self.app.queue.add(str(chat_id), task_text)
+            return self.send_text(chat_id, "ماشي، هشتغل عليها وأبعتلك أول ما تخلص.")
+
         cmd = text.split()[0].split("@")[0]
         if cmd in ("/start", "/help"):
             self.send_text(chat_id, "أنا سند، وكيلك. ابعت مهمة نصية أو رسالة صوتية، وأنا أنفذها بأدوات حقيقية.\n"
