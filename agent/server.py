@@ -648,7 +648,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/tg/status":
             app = getattr(self, "app", self)
             bot = getattr(app, "_bot", None)
+            last = float(getattr(bot, "last_poll", 0) or 0)
             return self._json({"polling": bool(getattr(app, "_bot_started", False)),
+                               "last_poll_age": round(time.time() - last, 1) if last else None,
                                "offset": getattr(bot, "offset", 0),
                                "handled_recent": len(getattr(bot, "_handled", []) or []),
                                "log_rows": len(getattr(bot, "msg_log", []) or [])})
