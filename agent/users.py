@@ -138,3 +138,126 @@ class Users:
                         "days_left": max(0, (until - int(time.time()) + 86399) // 86400),
                         "used_today": rec.get("used_today", 0), "total": rec.get("total", 0)})
         return out
+
+
+class Devices:
+    """Pairing codes and device tokens: one token per app install, bound to one chat.
+
+    The token itself is never stored: only its sha256 hash and a short prefix, so a
+    leaked file cannot be used to talk to the bot.
+    """
+
+    CODE_TTL = 600          # 10 minutes
+    MAX_TRIES = 5           # wrong codes allowed inside the failure window
+    FAIL_WINDOW = 600
+
+    def __init__(self, data_dir: str):
+        os.makedirs(data_dir, exist_ok=True)
+        self.path = os.path.join(data_dir, "devices.json")
+        self.codes_path = os.path.join(data_dir, "pair_codes.json")
+        self.devices = self._load(self.path, {"devices": {}}).get("devices", {})
+        self.codes = self._load(self.codes_path, {"codes": {}}).get("codes", {})
+        self.fails = {"count": 0, "until": 0}
+
+    @staticmethod
+    def _load(path: str, default: dict) -> dict:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else default
+        except Exception:
+            return default
+
+    def _save(self) -> None:
+        for path, body in ((self.path, {"devices": self.devices}),
+                           (self.codes_path, {"codes": self.codes})):
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(body, fh, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        try:
+            from . import sync
+            sync.mark_dirty()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _hash(token: str) -> str:
+        import hashlib
+        return hashlib.sha256(("dev:" + (token or "")).encode()).hexdigest()
+
+    def _prune(self) -> None:
+        now = int(time.time())
+        for code in [c for c, rec in self.codes.items() if int(rec.get("exp") or 0) <= now]:
+            self.codes.pop(code, None)
+
+    # ------------------------------------------------------------------ codes
+    def issue_code(self, chat_id, ttl: int = 0) -> dict:
+        import secrets as _s
+        self._prune()
+        ttl = ttl or self.CODE_TTL
+        code = ""
+        for _ in range(12):
+            cand = f"{_s.randbelow(1000000):06d}"
+            if cand not in self.codes:
+                code = cand
+                break
+        if not code:
+            return {"error": "مش قادر أولّد كود دلوقتي، جرّب تاني"}
+        self.codes[code] = {"chat": str(chat_id), "exp": int(time.time()) + ttl}
+        self._save()
+        return {"code": code, "expires_in": ttl, "chat": str(chat_id)}
+
+    def redeem(self, code: str, label: str = "") -> dict:
+        import secrets as _s
+        now = int(time.time())
+        code = (code or "").strip()
+        self._prune()
+        if now < self.fails["until"] and self.fails["count"] >= self.MAX_TRIES * 4:
+            return {"error": "محاولات كتير غلط. استنى شوية وجرّب تاني"}
+        rec = self.codes.get(code)
+        if not rec:
+            self.fails["count"] = self.fails["count"] + 1 if now < self.fails["until"] else 1
+            self.fails["until"] = now + self.FAIL_WINDOW
+            return {"error": "الكود غلط أو مستخدم قبل كده"}
+        self.codes.pop(code, None)                     # single use: burned on success
+        token = "dev_" + _s.token_urlsafe(32)
+        digest = self._hash(token)
+        self.devices[digest] = {"chat": str(rec.get("chat") or ""),
+                                "label": (label or "تطبيق")[:40],
+                                "created": now, "last_used": 0,
+                                "prefix": token[:12]}
+        self._save()
+        return {"token": token, "chat": str(rec.get("chat") or ""),
+                "device_id": digest[:12], "prefix": token[:12]}
+
+    # ---------------------------------------------------------------- devices
+    def resolve(self, token: str) -> dict:
+        digest = self._hash((token or "").strip())
+        rec = self.devices.get(digest)
+        if not rec:
+            return {}
+        rec["last_used"] = int(time.time())
+        self._save()
+        return {"chat": rec.get("chat", ""), "device_id": digest[:12], "label": rec.get("label", "")}
+
+    def list_devices(self, chat_id=None) -> list:
+        out = []
+        for digest, rec in self.devices.items():
+            if chat_id is not None and str(rec.get("chat")) != str(chat_id):
+                continue
+            out.append({"device_id": digest[:12], "chat": rec.get("chat", ""),
+                        "label": rec.get("label", ""), "prefix": rec.get("prefix", ""),
+                        "created": rec.get("created", 0), "last_used": rec.get("last_used", 0)})
+        return sorted(out, key=lambda r: r.get("created", 0), reverse=True)
+
+    def revoke(self, device_id: str, chat_id=None) -> dict:
+        device_id = (device_id or "").strip()
+        for digest in list(self.devices):
+            if digest.startswith(device_id) and len(device_id) >= 6:
+                if chat_id is not None and str(self.devices[digest].get("chat")) != str(chat_id):
+                    continue
+                self.devices.pop(digest, None)
+                self._save()
+                return {"revoked": True, "device_id": digest[:12]}
+        return {"revoked": False, "error": "الجهاز مش موجود"}
