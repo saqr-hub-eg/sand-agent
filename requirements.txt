@@ -1,3 +1,5 @@
 playwright==1.66.0
 edge-tts>=7.0
 cryptography>=42.0
+pypdf>=5.0
+openpyxl>=3.1
