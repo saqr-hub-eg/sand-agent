@@ -19,6 +19,7 @@ from .memory import Memory
 from .queue import TaskQueue
 from .tool_library import ToolLibrary
 from .vault import Vault
+from .bridge import Bridge, BridgeError
 from .config import TELEGRAM_TOKEN_NAME
 from .vault import VaultError
 from .llm import FREE_OPENROUTER_MODEL, LLMError, make_llm
@@ -72,6 +73,7 @@ class App:
         except ValueError:
             _slots = 3
         self.task_slots = threading.Semaphore(_slots)
+        self.bridge = Bridge(cfg.data_dir)
         self.eval_running = False
         self.eval_result = None
         self.tts_cache: dict = {}
@@ -319,7 +321,8 @@ class App:
                            allow_browser=self.cfg.allow_browser,
                            tool_timeout=self.cfg.tool_timeout,
                            memory=self.memory, lib=self.lib, vault=self.vault,
-                           llm=self.llm, data_dir=self.cfg.data_dir, notify=self.notify)
+                           llm=self.llm, data_dir=self.cfg.data_dir, notify=self.notify,
+                           bridge=getattr(self, "bridge", None))
 
     def _context_prefix(self, sess: Session) -> str:
         if not sess.history:
@@ -473,6 +476,11 @@ class Handler(BaseHTTPRequestHandler):
                                "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
         if path == "/handoff":
             return self._handoff_page()
+        if path == "/api/bridge/poll":
+            try:
+                return self._json(self.app.bridge.poll(self.headers.get("X-Bridge", "")))
+            except BridgeError as exc:
+                return self._json({"error": str(exc)}, 403)
         if not self._authorized():
             return self._send(401, "محتاج رابط فيه المفتاح (k=)".encode(), "text/plain; charset=utf-8")
         if path in ("/", "/index.html"):
@@ -491,6 +499,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"store_repo": self.app.cfg.store_repo,
                                "restore": self.app.sync_info,
                                "dirty": _sync.DIRTY.is_set()})
+        if path == "/api/bridge":
+            return self._json({"devices": list(self.app.bridge.devices.values()),
+                               "pending": sum(1 for c in self.app.bridge.queue if c["status"] == "queued")})
         if path == "/api/eval":
             return self._json({"running": getattr(self.app, "eval_running", False),
                                "result": getattr(self.app, "eval_result", None)})
@@ -552,6 +563,24 @@ class Handler(BaseHTTPRequestHandler):
     # ----------------------------------------------------------------- POST
     def do_POST(self) -> None:
         path = urllib.parse.urlparse(self.path).path
+        if path == "/api/bridge/register":
+            try:
+                payload = json.loads(self._body() or b"{}")
+                info = self.app.bridge.register(payload.get("code", ""), payload.get("name", ""))
+            except BridgeError as exc:
+                return self._json({"error": str(exc)}, 403)
+            except Exception as exc:
+                return self._json({"error": str(exc)}, 400)
+            return self._json({"device": info["device"], "token": info["token"]})
+        if path == "/api/bridge/result":
+            try:
+                payload = json.loads(self._body() or b"{}")
+                return self._json(self.app.bridge.post_result(self.headers.get("X-Bridge", ""),
+                                                              payload.get("id", ""),
+                                                              bool(payload.get("ok")),
+                                                              payload.get("output", "")))
+            except BridgeError as exc:
+                return self._json({"error": str(exc)}, 403)
         if path == "/api/chat":
             return self._chat()
         if not self._authorized():
@@ -585,6 +614,8 @@ class Handler(BaseHTTPRequestHandler):
                 extra = self.app.start_telegram(value.strip())
             return self._json({"ok": True, "stored": res["stored"], "bot": extra,
                                "note": "اتخزن مشفر. القيمة مش هتظهر تاني."})
+        if path == "/api/bridge/pair":
+            return self._json({"code": self.app.bridge.pair_code(), "minutes": 15})
         if path == "/api/eval":
             if getattr(self.app, "eval_running", False):
                 return self._json({"running": True})
