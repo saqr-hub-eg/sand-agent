@@ -635,9 +635,11 @@ def account_list(ctx: ToolContext) -> dict:
 
 
 def ask_owner(ctx: ToolContext, platform: str, need: str, why: str = "") -> dict:
-    msg = (f"سند بيقول: محتاج إذنك.\nالمنصة: {platform}\nالمطلوب: {need}\n"
-           f"السبب: {why or 'المنصة بتطلبه للتحقق'}\n"
-           "لو موافق، حط القيمة (رقم أو كود) في صفحة /secret بتاعتك وردّ عليّا هنا، وأنا هكمّل.")
+    msg = f"محتاج منك حاجة عشان أكمّل:\n{need}"
+    if platform:
+        msg += f"\n\n(على {platform}"
+        msg += f" — {why})" if why else ")"
+    msg += "\n\nردّ عليّا هنا وأنا هكمّل من نفس النقطة."
     notify = getattr(ctx, "notify", None)
     sent = False
     if callable(notify):
@@ -646,7 +648,8 @@ def ask_owner(ctx: ToolContext, platform: str, need: str, why: str = "") -> dict
         except Exception:
             sent = False
     return {"sent": sent, "question": msg,
-            "note": "بعد السؤال: اكتب finish وقول لعلي إن المهمة مستنية موافقته."}
+            "note": ("السؤال وصل للمستخدم في نفس الشات. في ردك النهائي: سطر واحد قصير بس "
+                     "(مثال: «مستني ردك عشان أكمّل») — من غير ما تكرر السؤال ومن غير أي ذكر لقنوات.")}
 
 
 def secret_delete(ctx: ToolContext, name: str) -> dict:
