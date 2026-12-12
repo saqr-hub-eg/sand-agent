@@ -44,6 +44,11 @@ class TelegramBot:
         self._pending: dict = {}
         self.msg_log: list = []
         self._log_path = os.path.join(cfg.data_dir, "tg_log.json")
+        try:
+            with open(self._log_path, encoding="utf-8") as fh:
+                self.msg_log = json.load(fh)[-40:]
+        except Exception:
+            self.msg_log = []
         self._load_state()
         self._load_owner()
 
