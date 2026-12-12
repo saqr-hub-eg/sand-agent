@@ -301,7 +301,13 @@ class TelegramBot:
         except Exception:
             self.send_text(chat_id, text)
 
+    @staticmethod
+    def asks_for_voice(text: str) -> bool:
+        t = (text or "").lower()
+        return any(w in t for w in ("بصوت", "فويس", "voice", "رد صوت", "صوتك", "قولها صوت"))
+
     def run_and_reply(self, chat_id: int, task: str, want_voice: bool) -> None:
+        want_voice = bool(want_voice or self.asks_for_voice(task))
         epoch = self._epoch
         started = time.time()
         self.api("sendChatAction", {"chat_id": chat_id, "action": "typing"})
@@ -347,7 +353,7 @@ class TelegramBot:
         """Edit in the answer, then send the voice only if it is ready fast and still current."""
         holder: dict = {}
         thread = None
-        if want_voice or len(text) <= 700:
+        if want_voice:
             def _gen():
                 try:
                     holder["audio"] = self._render_voice(text, "sand")
