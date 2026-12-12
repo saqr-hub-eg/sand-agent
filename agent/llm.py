@@ -235,6 +235,10 @@ class FallbackLLM(BaseLLM):
         return self._call("chat_vision", system, text, images, temperature)
 
 
+# Free OpenRouter model that exists in /api/v1/models as of 2026-12-12 (pricing prompt=0).
+# The old default (deepseek/deepseek-chat-v3.1:free) is not in the catalogue, so it 404'd.
+FREE_OPENROUTER_MODEL = "nvidia/nemotron-3.5-super-vl:free"
+
 # Verified against models.list for this key on 2026-12-11 (free tier eligible ones first).
 DEFAULT_CHAIN = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-flash-lite-latest",
                  "gemini-3.5-flash", "gemini-flash-latest", "gemini-3.8-flash"]
@@ -255,7 +259,7 @@ def make_llm(cfg):
                                cfg.llm_model or "openai/gpt-oss-120b", cfg.llm_temperature, label="groq")
     if provider == "openrouter":
         return OpenAICompatLLM(cfg.llm_base_url or "https://openrouter.ai/api/v1", cfg.llm_api_key,
-                               cfg.llm_model or "nvidia/nemotron-3.5-super-vl:free",
+                               cfg.llm_model or FREE_OPENROUTER_MODEL,
                                cfg.llm_temperature, label="openrouter")
     if provider in {"pollinations", "demo"}:
         return OpenAICompatLLM(cfg.llm_base_url or "https://text.pollinations.ai/openai", "",
