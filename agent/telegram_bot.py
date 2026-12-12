@@ -42,8 +42,24 @@ class TelegramBot:
         self.owner_path = os.path.join(cfg.data_dir, "owner.json")
         self._owner_lock = threading.Lock()
         self._pending: dict = {}
+        self.msg_log: list = []
+        self._log_path = os.path.join(cfg.data_dir, "tg_log.json")
         self._load_state()
         self._load_owner()
+
+    def _record(self, kind: str, chat_id, text: str) -> None:
+        """A short trail of what arrived and what we sent, for diagnostics only."""
+        words = (text or "").split()
+        self.msg_log.append({"at": time.strftime("%H:%M:%S"), "kind": kind, "chat": int(chat_id),
+                             "words": len(words), "head": " ".join(words[:3])[:60]})
+        self.msg_log = self.msg_log[-40:]
+        try:
+            with open(self._log_path, "w", encoding="utf-8") as fh:
+                json.dump(self.msg_log, fh, ensure_ascii=False)
+            from . import sync
+            sync.mark_dirty()
+        except Exception:
+            pass
 
     def _load_owner(self) -> None:
         """The owner's chat id, learned from his first message and kept on disk."""
@@ -105,6 +121,10 @@ class TelegramBot:
             os.makedirs(os.path.dirname(self.state_path) or ".", exist_ok=True)
             with open(self.state_path, "w", encoding="utf-8") as fh:
                 json.dump({"offset": self.offset}, fh)
+            from . import sync
+            sync.mark_dirty()          # لولا كده، أي restart يعيد تشغيل رسايل قديمة
+        except Exception as exc:
+            print(f"[telegram] state save failed: {exc}")
         except Exception:
             pass
 
@@ -149,6 +169,7 @@ class TelegramBot:
         return True
 
     def send_text(self, chat_id: int, text: str) -> None:
+        self._record("out", chat_id, text)
         for i in range(0, len(text), MAX_TEXT):
             self.api("sendMessage", {"chat_id": chat_id, "text": text[i:i + MAX_TEXT],
                                      "disable_web_page_preview": True})
@@ -205,6 +226,7 @@ class TelegramBot:
             self._epoch += 1
             epoch = self._epoch
         chat_id = msg["chat"]["id"]
+        self._record("in", chat_id, (msg.get("text") or msg.get("caption") or ""))
         users = getattr(self.app, "users", None)
         self.app.owner_chat_id()                     # يحدّث قائمة المشرف
         if users is not None:
@@ -462,8 +484,28 @@ class TelegramBot:
             print("[telegram] voice dropped: a newer message arrived")
 
     # ----------------------------------------------------------------- loop
+    def _drain_backlog(self) -> int:
+        """Anything that arrived while the process was down is history, not a new request."""
+        try:
+            res = self.api("getUpdates", {"offset": -1, "timeout": 0,
+                                          "allowed_updates": ["message"]}, timeout=25)
+            updates = (res or {}).get("result") or []
+            if not updates:
+                return 0
+            last = max(int(u.get("update_id") or 0) for u in updates)
+            if last >= self.offset:
+                skipped = last - self.offset + 1
+                self.offset = last + 1
+                self._save_state()
+                print(f"[telegram] drained {skipped} old updates on boot")
+                return skipped
+        except Exception as exc:
+            print(f"[telegram] drain failed: {_scrub(exc, self.token)}")
+        return 0
+
     def run_forever(self) -> None:
         print("[telegram] polling started")
+        self._drain_backlog()
         while True:
             try:
                 res = self.api("getUpdates", {"offset": self.offset, "timeout": 25,
