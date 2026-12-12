@@ -255,8 +255,20 @@ _TASK_WORDS = ("اعمل", "سجل", "ابحث", "افتح", "نزل", "حمّل
                "شوف", "دور", "احسب", "اضف", "امسح", "احذف", "سجّل", "كمّل", "كمل", "ابني")
 
 
+# Questions that need an exact answer (counting, arithmetic, unit conversion) go to the
+# tool loop, where the model can run code instead of guessing.
+_EXACT_PATTERNS = (
+    r"كام\s*حرف", r"عدد\s*الحروف", r"حروف\s*كلمة", r"طول\s*الكلمة",
+    r"كام\s*(متر|كيلو|جرام|ساعة|دقيقة|يوم|ثانية|جنيه|قرش)",
+    r"\d+\s*[+\-×xX*/÷=]\s*\d+", r"[+\-×÷]\s*\d+", r"نسبة\s*\d", r"\d+\s*%",
+    r"احسب", r"بالظبط\s*كام",
+)
+
+
 def needs_tools(text: str) -> bool:
     t = (text or "").strip()
     if len(t) > 160:
         return True
-    return any(w in t for w in _TASK_WORDS)
+    if any(w in t for w in _TASK_WORDS):
+        return True
+    return any(re.search(pat, t) for pat in _EXACT_PATTERNS)
