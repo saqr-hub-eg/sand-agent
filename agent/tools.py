@@ -108,6 +108,14 @@ TOOL_SPECS = [
     {"name": "secret_delete",
      "description": "Delete a secret from the vault (use it for one-time codes after they are used).",
      "args": {"name": "string"}},
+    {"name": "phone_list", "description": "List a folder on Ali's phone through the bridge (read-only).",
+     "args": {"path": "string, folder path on the phone"}},
+    {"name": "phone_read", "description": "Read a text file on Ali's phone through the bridge (read-only).",
+     "args": {"path": "string", "max_chars": "int, default 4000"}},
+    {"name": "phone_write", "description": "Write a text file on Ali's phone. Needs Ali's explicit approval.",
+     "args": {"path": "string", "content": "string", "approve": "bool, only after Ali said yes"}},
+    {"name": "phone_delete", "description": "Delete one file on Ali's phone. Needs Ali's explicit approval.",
+     "args": {"path": "string", "approve": "bool, only after Ali said yes"}},
     {"name": "pronounce_fix",
      "description": ("Record how a word must be pronounced in voice replies (Arabic letters, diacritics allowed). "
                      "Use it whenever Ali says a word was pronounced wrong."),
@@ -158,6 +166,7 @@ class ToolContext:
     llm: object = None
     data_dir: str = ""
     notify: object = None
+    bridge: object = None
 
     def note_artifact(self, rel_path: str, kind: str) -> None:
         if rel_path and rel_path not in [a["path"] for a in self.artifacts]:
@@ -713,6 +722,40 @@ def dub(ctx: ToolContext, script: str, target_lang: str = "en", video_path: str 
     return res
 
 
+def _bridge(ctx: ToolContext):
+    if getattr(ctx, "bridge", None) is None:
+        raise ToolError("جسر الموبايل مش متفعّل على النسخة دي")
+    return ctx.bridge
+
+
+def phone_list(ctx: ToolContext, path: str = "") -> dict:
+    """List a folder on Ali's phone (read-only)."""
+    return _bridge(ctx).request("list", {"path": path})
+
+
+def phone_read(ctx: ToolContext, path: str, max_chars: int = 4000) -> dict:
+    """Read a text file from Ali's phone (read-only)."""
+    out = _bridge(ctx).request("read", {"path": path})
+    text = out.get("result", "")
+    if max_chars and len(text) > int(max_chars):
+        text = text[: int(max_chars)] + "\n…(اتقطع)"
+    return {"ok": True, "path": path, "text": text}
+
+
+def phone_write(ctx: ToolContext, path: str, content: str, approve: bool = False) -> dict:
+    """Write a text file on Ali's phone. Needs Ali's explicit yes in this conversation."""
+    if not approve:
+        raise ToolError("الكتابة على ملفات الموبايل محتاجة موافقة علي الصريحة — استخدم ask_owner الأول")
+    return _bridge(ctx).request("write", {"path": path, "content": content})
+
+
+def phone_delete(ctx: ToolContext, path: str, approve: bool = False) -> dict:
+    """Delete one file on Ali's phone. Needs Ali's explicit yes in this conversation."""
+    if not approve:
+        raise ToolError("حذف ملف على الموبايل محتاج موافقة علي الصريحة — استخدم ask_owner الأول")
+    return _bridge(ctx).request("delete", {"path": path})
+
+
 def finish(ctx: ToolContext, summary: str) -> dict:
     ctx.finished = True
     ctx.final = summary or ""
@@ -732,6 +775,8 @@ REGISTRY = {
     "ask_owner": ask_owner, "pronounce_fix": pronounce_fix, "account_handoff": account_handoff,
     "competitor_watch": competitor_watch, "dub": dub,
     "fs_write": fs_write, "fs_read": fs_read, "fs_list": fs_list,
+    "phone_list": phone_list, "phone_read": phone_read,
+    "phone_write": phone_write, "phone_delete": phone_delete,
     "shell_run": shell_run, "finish": finish,
 }
 
