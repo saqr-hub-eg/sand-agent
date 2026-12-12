@@ -312,14 +312,17 @@ class App:
     def fast_reply(self, chat_id: str, text: str) -> str:
         """One short LLM call for plain conversation (no tool loop)."""
         from .loop import SHORT_SYSTEM, needs_tools
-        if needs_tools(text):
-            return ""
+        from .memory import detect_correction
+        if needs_tools(text) or detect_correction(text):
+            return ""                      # corrections go through the full loop so they get saved
         sess = self.session(chat_id)
+        rules = self.memory_for(chat_id).rules_text()
+        system = SHORT_SYSTEM + (("\n\n# قواعد المستخدم (إلزامية)\n" + rules) if rules else "")
         history = [{"role": "user" if m["role"] == "user" else "assistant", "content": m["text"]}
                    for m in sess.history[-6:]]
         history.append({"role": "user", "content": text})
         try:
-            reply = self.llm.chat(SHORT_SYSTEM, history, 0.4).strip()
+            reply = self.llm.chat(system, history, 0.4).strip()
         except Exception as exc:
             print(f"[fast] failed: {type(exc).__name__}: {exc}")
             return ""
@@ -472,6 +475,17 @@ class App:
                     "steps": [], "artifacts": [], "trace_path": "", "task_id": "trial",
                     "seconds": 0.0, "provider": "gate", "blocked": "trial_over"}
         sess = self.session(chat_id)
+        learned = ""
+        try:
+            from .memory import detect_correction, rule_present
+            rule = detect_correction(task)
+            if rule:
+                mem = self.memory_for(chat_id)
+                if not rule_present(mem.rules_text(), rule):
+                    if mem.add_rule(rule).get("saved"):
+                        learned = rule
+        except Exception as exc:
+            print(f"[learn] failed: {type(exc).__name__}: {exc}")
         with self.task_slots:
             ctx = self.ctx(sess)
             with sess.lock:
@@ -485,6 +499,12 @@ class App:
                 result = loop.run(prefix + task)
             finally:
                 ctx.close()
+            if learned:
+                from .memory import correction_line
+                line = correction_line(learned)
+                body = (result.get("final") or "").strip()
+                result["final"] = (line + "\n" + body).strip() if body else line
+                result["learned"] = learned
             self.users.spend(chat_id)
             with sess.lock:
                 sess.history.append({"role": "user", "text": task})
