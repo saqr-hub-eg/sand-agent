@@ -22,11 +22,13 @@ STATE_NAME = "state.tar.gz"
 SKIP_DIRS = {"sandbox", "tts", "voice", "__pycache__"}
 SKIP_FILES = {"vault.key"}
 DIRTY = threading.Event()
+FLUSH = threading.Event()      # a save wants the snapshot pushed now, not on the next tick
 _LAST = {"sha": ""}
 
 
 def mark_dirty() -> None:
     DIRTY.set()
+    FLUSH.set()
 
 
 def _api(method: str, url: str, token: str, body=None, raw=None, ctype="application/json"):
@@ -115,7 +117,8 @@ def start_autosave(data_dir: str, repo: str, token: str, interval: int = 20) -> 
 
     def _loop():
         while True:
-            time.sleep(interval)
+            FLUSH.wait(interval)          # wakes as soon as something is saved
+            FLUSH.clear()
             if not DIRTY.is_set():
                 continue
             try:
