@@ -57,6 +57,13 @@ class App:
                 print(f"[sync] restore {self.sync_info}")
         except Exception as exc:
             print(f"[sync] restore failed: {type(exc).__name__}: {exc}")
+        # The vault lives in the data dir, which a fresh container restores from the
+        # store repo above. Building the router before that restore finds no keys,
+        # so retry once the state is back.
+        if not getattr(self.agent_llm, "entries", None):
+            _router = self._strong_llm()
+            if _router is not None:
+                self.agent_llm = _router
         self.sessions: dict = {}
         self.sessions_lock = threading.Lock()
         # Independent tasks run together; the cap keeps a free instance from melting.
