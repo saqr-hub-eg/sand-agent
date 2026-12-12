@@ -155,8 +155,9 @@ def review_issues(final: str, context: str) -> list:
 class AgentLoop:
     def __init__(self, llm, ctx: ToolContext, max_steps: int = 14, max_observation_chars: int = 4000,
                  on_step=None, trace_dir: str | None = None, task_label: str = "task",
-                 extra_context: str = ""):
+                 extra_context: str = "", owner: bool = True):
         self.extra_context = extra_context
+        self.owner = owner
         self.llm = llm
         self.ctx = ctx
         self.max_steps = max_steps
@@ -177,6 +178,9 @@ class AgentLoop:
     def run(self, task: str) -> dict:
         started = time.time()
         system = SYSTEM_PROMPT.format(tools=tool_catalog_text(), max_steps=self.max_steps)
+        if not self.owner:
+            # anyone who is not Ali is just "المستخدم": no name, no personal context
+            system = system.replace("علي", "المستخدم")
         if self.extra_context:
             system += self.extra_context
         messages = [{"role": "user", "content": task}]
