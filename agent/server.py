@@ -219,8 +219,20 @@ class App:
                 probes.append({"provider": entry["name"], "model": entry["model"], "ok": True,
                                "reply": (reply or "")[:40], "seconds": round(time.time() - started, 2)})
             except Exception as exc:
-                probes.append({"provider": entry["name"], "model": entry["model"], "ok": False,
-                               "error": type(exc).__name__ + ": " + str(exc)[:160]})
+                row = {"provider": entry["name"], "model": entry["model"], "ok": False,
+                       "error": type(exc).__name__ + ": " + str(exc)[:160]}
+                base = entry.get("base")
+                key = getattr(entry["llm"], "api_key", "")
+                if base and key:
+                    try:
+                        req = urllib.request.Request(base + "/models",
+                                                     headers={"Authorization": "Bearer " + key})
+                        with urllib.request.urlopen(req, timeout=15) as resp:
+                            catalog = json.loads(resp.read().decode()).get("data") or []
+                        row["available_models"] = [m.get("id") for m in catalog][:12]
+                    except Exception as list_exc:
+                        row["available_models"] = "unavailable: " + type(list_exc).__name__
+                probes.append(row)
         out["checks"]["providers"] = probes
         try:
             reply = self.agent_llm.chat("أجب بكلمة واحدة فقط.", [{"role": "user", "content": "قول: تمام"}], 0.0)
