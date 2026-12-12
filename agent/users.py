@@ -15,8 +15,9 @@ DAILY_MESSAGES = 40
 
 class Users:
     def __init__(self, data_dir: str, admin_ids=None, trial_hours: int = TRIAL_HOURS,
-                 daily_messages: int = DAILY_MESSAGES):
+                 daily_messages: int = DAILY_MESSAGES, owner_getter=None):
         os.makedirs(data_dir, exist_ok=True)
+        self.owner_getter = owner_getter
         self.path = os.path.join(data_dir, "users.json")
         self.admin_ids = set(admin_ids or [])
         self.trial_seconds = int(trial_hours * 3600)
@@ -50,7 +51,19 @@ class Users:
         return str(int(raw)) if raw.lstrip("-").isdigit() else raw
 
     def is_admin(self, chat_id) -> bool:
-        return self._key(chat_id) in {self._key(a) for a in self.admin_ids}
+        key = self._key(chat_id)
+        if key in {self._key(a) for a in self.admin_ids}:
+            return True
+        # the Telegram owner chat is always free, even before the bot reports its owner
+        getter = getattr(self, "owner_getter", None)
+        if getter:
+            try:
+                oid = getter()
+            except Exception:
+                oid = 0
+            if oid and key == self._key(oid):
+                return True
+        return False
 
     def touch(self, chat_id, name: str = "") -> dict:
         key = self._key(chat_id)
