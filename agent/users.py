@@ -119,7 +119,9 @@ class Users:
         out = []
         for key, rec in rows[:limit]:
             until = int(rec.get("until") or 0)
-            out.append({"chat_id": key, "plan": rec.get("plan"), "name": rec.get("name", ""),
+            admin = self.is_admin(key)
+            out.append({"chat_id": key, "plan": "free" if admin else rec.get("plan"),
+                        "admin": admin, "name": rec.get("name", ""),
                         "days_left": max(0, (until - int(time.time()) + 86399) // 86400),
                         "used_today": rec.get("used_today", 0), "total": rec.get("total", 0)})
         return out
