@@ -80,7 +80,9 @@ class App:
         self.tts_cache: dict = {}
         self.memory = Memory(cfg.data_dir)
         self.lib = ToolLibrary(self.memory, cfg.data_dir)
-        self.queue = TaskQueue(cfg.data_dir, lambda task: self.run_task(task["chat"], task["text"]))
+        self.queue = TaskQueue(cfg.data_dir,
+                               lambda task: self.run_task(task["chat"], task["text"]),
+                               on_done=self.task_finished)
         try:
             from . import sync as _sync
             _sync.start_autosave(cfg.data_dir, cfg.store_repo, cfg.github_token)
@@ -321,6 +323,24 @@ class App:
         sess.history.append({"role": "user", "text": text})
         sess.history.append({"role": "assistant", "text": reply})
         return reply
+
+    def task_finished(self, task: dict) -> None:
+        """A background task settled: tell the chat it came from."""
+        bot = getattr(self, "_bot", None)
+        result = (task.get("result") or "").strip()
+        if not result:
+            return
+        head = "خلصت المهمة:" if task.get("status") == "done" else "المهمة وقفت:"
+        text = f"{head}\n{result[:1500]}"
+        chat = str(task.get("chat") or "")
+        if bot is not None and chat.lstrip("-").isdigit() and int(chat) == bot.owner_id():
+            try:
+                bot.send_text(int(chat), text)
+                print(f"[queue] task {task.get('id')} delivered to telegram")
+                return
+            except Exception as exc:
+                print(f"[queue] telegram delivery failed: {exc}")
+        print(f"[queue] task {task.get('id')} finished ({task.get('status')}) for chat {chat}")
 
     def notify(self, text: str) -> bool:
         """Send Ali a message on his channel (Telegram when the bot is up)."""
