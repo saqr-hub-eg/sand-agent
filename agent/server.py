@@ -82,7 +82,8 @@ class App:
         self.memory = Memory(cfg.data_dir)
         self._memories: dict = {}
         # "ali" is the owner's web session: free forever, no cap, same as the owner chat
-        self.users = Users(cfg.data_dir, admin_ids=set(cfg.allowed_chat_ids or set()) | {"ali"})
+        self.users = Users(cfg.data_dir, admin_ids=set(cfg.allowed_chat_ids or set()) | {"ali"},
+                           owner_getter=self.owner_chat_id)
         self.lib = ToolLibrary(self.memory, cfg.data_dir)
         self.queue = TaskQueue(cfg.data_dir,
                                lambda task: self.run_task(task["chat"], task["text"]),
