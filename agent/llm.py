@@ -35,11 +35,13 @@ def _audit_outbound(url: str, payload: dict, kind: str = "llm") -> None:
         pass
 
 
-def _post_json(url: str, payload: dict, headers: dict, timeout: int = 120) -> dict:
+def _post_json(url: str, payload: dict, headers: dict, timeout: int = 120,
+               attempts: int = 0) -> dict:
     _audit_outbound(url, payload)
     body = json.dumps(payload).encode("utf-8")
     last_error = ""
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    total_attempts = attempts or MAX_ATTEMPTS
+    for attempt in range(1, total_attempts + 1):
         req = urllib.request.Request(url, data=body, method="POST",
                                      headers={"Content-Type": "application/json", "User-Agent": UA, **headers})
         try:
@@ -48,15 +50,15 @@ def _post_json(url: str, payload: dict, headers: dict, timeout: int = 120) -> di
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:600]
             last_error = f"HTTP {exc.code} from model API: {detail}"
-            if exc.code not in RETRY_CODES or attempt == MAX_ATTEMPTS:
+            if exc.code not in RETRY_CODES or attempt == total_attempts:
                 raise LLMError(last_error) from None
             hint = re.search(r"Retry after (\d+)", detail or "")
             wait = min(8.0, float(hint.group(1)) + 1.0) if hint else min(6.0, 2.0 * attempt)
-            print(f"[llm] {exc.code} - retry {attempt}/{MAX_ATTEMPTS - 1} in {wait:.0f}s", file=sys.stderr)
+            print(f"[llm] {exc.code} - retry {attempt}/{total_attempts - 1} in {wait:.0f}s", file=sys.stderr)
             time.sleep(wait)
         except urllib.error.URLError as exc:
             last_error = f"cannot reach model API: {exc.reason}"
-            if attempt == MAX_ATTEMPTS:
+            if attempt == total_attempts:
                 raise LLMError(last_error) from None
             time.sleep(min(10.0, 2.0 * attempt))
         except json.JSONDecodeError:
@@ -137,7 +139,7 @@ class OpenAICompatLLM(BaseLLM):
     supports_vision = True
 
     def __init__(self, base_url: str, api_key: str = "", model: str = "", temperature: float = 0.25,
-                 label: str = "", extra_body: dict | None = None):
+                 label: str = "", extra_body: dict | None = None, attempts: int = 0):
         if not base_url:
             raise LLMError("LLM_BASE_URL is empty for an openai-compatible provider")
         self.base_url = base_url.rstrip("/")
@@ -145,6 +147,7 @@ class OpenAICompatLLM(BaseLLM):
         self.model = model
         self.temperature = temperature
         self.extra_body = dict(extra_body or {})
+        self.attempts = attempts or MAX_ATTEMPTS
         if label:
             self.name = label
 
@@ -158,7 +161,7 @@ class OpenAICompatLLM(BaseLLM):
                                 {"role": "user", "content": content}]}
         payload.update(getattr(self, "extra_body", {}) or {})
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-        data = _post_json(f"{self.base_url}/chat/completions", payload, headers)
+        data = _post_json(f"{self.base_url}/chat/completions", payload, headers, attempts=self.attempts)
         try:
             return data["choices"][0]["message"]["content"] or ""
         except (KeyError, IndexError):
@@ -176,7 +179,7 @@ class OpenAICompatLLM(BaseLLM):
         headers = {}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        data = _post_json(url, payload, headers)
+        data = _post_json(url, payload, headers, attempts=self.attempts)
         try:
             return data["choices"][0]["message"]["content"] or ""
         except (KeyError, IndexError):
@@ -305,6 +308,7 @@ class RouterLLM(BaseLLM):
         self.name = "router"
         self.supports_vision = False
         self.last_used = ""
+        self.cooldown: dict = {}          # provider -> unix time it may be tried again
 
     @property
     def model(self) -> str:
@@ -314,22 +318,29 @@ class RouterLLM(BaseLLM):
         return {"chain": [{"provider": e["name"], "model": e["model"], "policy": e.get("policy", "")}
                           for e in self.entries],
                 "last_resort": (getattr(self.last_resort, "name", "") if self.last_resort else ""),
+                "cooling_down": [k for k, v in self.cooldown.items() if v > time.time()],
                 "fail_closed_on": "402 payment_required",
                 "last_used": self.last_used}
 
     def chat(self, system: str, messages: list, temperature: float | None = None) -> str:
         errors = []
+        now = time.time()
         for entry in self.entries:
+            if self.cooldown.get(entry["name"], 0) > now:
+                errors.append(f"{entry['name']}: cooling down")
+                continue
             llm = entry["llm"]
             try:
                 out = llm.chat(system, messages, temperature)
                 self.last_used = f"{entry['name']}:{entry['model']}"
+                self.cooldown.pop(entry["name"], None)
                 return out
             except LLMError as exc:
                 text = str(exc)
                 errors.append(f"{entry['name']}: {text[:160]}")
                 if "402" in text or "payment" in text.lower() or "insufficient" in text.lower():
                     raise LLMError("المزود طلب فلوس (402). مش بنكمل على موديل مدفوع: " + "; ".join(errors)) from None
+                self.cooldown[entry["name"]] = time.time() + 600     # 10 دقايق مهلة
                 continue
             except Exception as exc:
                 errors.append(f"{entry['name']}: {type(exc).__name__}")
@@ -353,7 +364,7 @@ def build_router(providers: dict, last_resort=None) -> RouterLLM:
         entries.append({"name": "groq", "model": groq["model"], "base": "https://api.groq.com/openai/v1",
                         "policy": "free tier, no training opt-in",
                         "llm": OpenAICompatLLM("https://api.groq.com/openai/v1", groq["key"],
-                                               groq["model"], 0.3, label="groq")})
+                                               groq["model"], 0.3, label="groq", attempts=1)})
     orouter = providers.get("openrouter") or {}
     if orouter.get("key") and str(orouter.get("model", "")).endswith(":free"):
         entries.append({"name": "openrouter", "model": orouter["model"], "base": "https://openrouter.ai/api/v1",
@@ -361,13 +372,14 @@ def build_router(providers: dict, last_resort=None) -> RouterLLM:
                         "llm": OpenAICompatLLM("https://openrouter.ai/api/v1", orouter["key"],
                                                orouter["model"], 0.3, label="openrouter",
                                                extra_body={"provider": {"allow_fallbacks": False,
-                                                                        "data_collection": "deny"}})})
+                                                                        "data_collection": "deny"}},
+                                               attempts=1)})
     cerebras = providers.get("cerebras") or {}
     if cerebras.get("key"):
         entries.append({"name": "cerebras", "model": cerebras["model"], "base": "https://api.cerebras.ai/v1",
                         "policy": "free credits, no paid upgrade",
                         "llm": OpenAICompatLLM("https://api.cerebras.ai/v1", cerebras["key"],
-                                               cerebras["model"], 0.3, label="cerebras")})
+                                               cerebras["model"], 0.3, label="cerebras", attempts=1)})
     if not entries:
         raise LLMError("no free provider configured")
     return RouterLLM(entries, last_resort=last_resort)
