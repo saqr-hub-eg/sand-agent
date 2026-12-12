@@ -39,10 +39,10 @@
   <button id="start">ابدأ</button>
   <button id="talk" class="ghost">🎤 اتكلم</button>
   <select id="every">
-    <option value="2000">كادر كل ثانيتين</option>
     <option value="1000">كادر كل ثانية</option>
-    <option value="4000" selected>كادر كل 4 ثواني</option>
-    <option value="8000">كادر كل 8 ثواني</option>
+    <option value="1500" selected>كادر كل 1.5 ثانية</option>
+    <option value="3000">كادر كل 3 ثواني</option>
+    <option value="6000">كادر كل 6 ثواني</option>
   </select>
 </footer>
 <script>
@@ -51,7 +51,10 @@ const video = document.getElementById('video');
 const bubble = document.getElementById('bubble');
 const stateEl = document.getElementById('state');
 const canvas = document.createElement('canvas');
-let stream = null, timer = null, running = false, asking = false, audioEl = new Audio();
+let stream = null, timer = null, running = false;
+let inflight = 0, lastReply = '', lastFrameMs = 0;
+const MAX_INFLIGHT = 2;          // pipeline: a new frame goes out before the old one answers
+const FRAME_WIDTH = 360;         // smaller frame = faster model answer
 
 async function start() {
   stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'user', width: 640}, audio: false});
@@ -70,44 +73,73 @@ function stop() {
 }
 document.getElementById('start').onclick = () => { running ? stop() : start().catch(e => bubble.textContent = 'الكاميرا مش متاحة: ' + e); };
 
-async function loop() {
+function loop() {
   if (!running) return;
-  if (!asking && video.videoWidth) {
-    asking = true;
-    try {
-      canvas.width = 640;
-      canvas.height = Math.round(640 * video.videoHeight / video.videoWidth);
-      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
-      const t0 = performance.now();
-      const r = await fetch('/api/camera/frame?k=' + encodeURIComponent(TOKEN), {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({image: dataUrl})
-      });
-      const j = await r.json();
-      const ms = Math.round(performance.now() - t0);
-      if (j.reply) {
-        bubble.textContent = j.reply;
-        bubble.insertAdjacentHTML('beforeend', `<div class="q">⏱ ${ms} مللي ثانية</div>`);
-        speak(j.reply);
-      } else if (j.error) {
-        bubble.textContent = '⚠️ ' + j.error;
-      }
-    } catch (e) { bubble.textContent = '⚠️ ' + e; }
-    asking = false;
-  }
+  if (inflight < MAX_INFLIGHT && video.videoWidth) sendFrame();
   timer = setTimeout(loop, parseInt(document.getElementById('every').value, 10));
 }
 
-async function speak(text) {
+async function sendFrame() {
+  inflight++;
+  try {
+    canvas.width = FRAME_WIDTH;
+    canvas.height = Math.round(FRAME_WIDTH * video.videoHeight / video.videoWidth);
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.55);
+    const t0 = performance.now();
+    const r = await fetch('/api/camera/frame?k=' + encodeURIComponent(TOKEN), {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({image: dataUrl})
+    });
+    const j = await r.json();
+    lastFrameMs = Math.round(performance.now() - t0);
+    if (j.reply) {
+      bubble.textContent = j.reply;
+      bubble.insertAdjacentHTML('beforeend', `<div class="q">⏱ ${lastFrameMs} مللي ثانية</div>`);
+      if (j.reply !== lastReply) { lastReply = j.reply; enqueueSpeak(j.reply); }
+    } else if (j.error) {
+      bubble.textContent = '⚠️ ' + j.error;
+    }
+  } catch (e) { bubble.textContent = '⚠️ ' + e; }
+  inflight--;
+}
+
+// ---- الصوت: جملة جملة، وأول جملة تتبعت أول ما توصل ----
+const speakQueue = [];
+let speaking = false;
+const audioEl = new Audio();
+
+function enqueueSpeak(text) {
+  const parts = (text || '').split(/(?<=[.!؟?\n])\s+/).map(s => s.trim()).filter(Boolean);
+  for (const p of parts) speakQueue.push(p);
+  pump();
+}
+
+async function pump() {
+  if (speaking) return;
+  speaking = true;
+  while (speakQueue.length) {
+    const sentence = speakQueue.shift();
+    await speakOne(sentence);
+  }
+  speaking = false;
+}
+
+async function speakOne(text) {
   try {
     const r = await fetch('/api/tts?k=' + encodeURIComponent(TOKEN), {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text})
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({text, fast: true})     // edge-tts: أسرع بكتير في المكالمة
     });
     if (!r.ok) return;
     const blob = await r.blob();
     audioEl.src = URL.createObjectURL(blob);
-    await audioEl.play();
+    await audioEl.play().catch(() => {});
+    await new Promise(done => {
+      audioEl.onended = done;
+      audioEl.onerror = done;
+      setTimeout(done, 12000);                     // ما نعلّقش الطابور لو التشغيل اتزنق
+    });
   } catch (e) {}
 }
 
@@ -128,7 +160,8 @@ document.getElementById('talk').onclick = async () => {
     const j = await r.json();
     if (j.error) { bubble.textContent = '⚠️ ' + j.error; return; }
     bubble.textContent = j.reply;
-    speak(j.reply);
+    lastReply = j.reply;
+    enqueueSpeak(j.reply);
   };
   recorder.start();
   btn.classList.add('rec');
