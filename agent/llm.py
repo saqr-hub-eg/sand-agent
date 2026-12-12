@@ -15,6 +15,17 @@ UA = "ali-agent/0.1 (+https://github.com)"
 class LLMError(Exception):
     pass
 
+BUSY_TEXT = "الخدمة مزنوقة دلوقتي، جرّب بعد شوية."
+FAIL_TEXT = "حصلت مشكلة عندي دلوقتي، جرّب تاني بعد شوية."
+
+
+def friendly_error(exc) -> str:
+    """A human answer instead of a raw provider error, mostly for exhausted free quotas."""
+    low = str(exc).lower()
+    busy = ("429", "quota", "rate limit", "rate-limit", "too many requests", "free-models-per-day",
+            "insufficient", "capacity", "overloaded", "503", "502", "timeout", "timed out")
+    return BUSY_TEXT if any(k in low for k in busy) else FAIL_TEXT
+
 
 RETRY_CODES = {402, 408, 409, 425, 429, 500, 502, 503, 504}
 MAX_ATTEMPTS = int(os.environ.get("LLM_MAX_ATTEMPTS", "2") or 2)
