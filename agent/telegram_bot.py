@@ -154,6 +154,8 @@ class TelegramBot:
             return self.handle_voice(chat_id, msg.get("voice") or msg.get("audio"))
         if msg.get("photo"):
             return self.handle_photo(chat_id, msg)
+        if msg.get("document"):
+            return self.handle_document(chat_id, msg)
         if not text:
             return
         self.run_and_reply(chat_id, text, want_voice=False)
@@ -221,6 +223,35 @@ class TelegramBot:
             self.send_text(chat_id, f"مش قادر أشوف الصورة: {exc}")
             return
         self.send_text(chat_id, reply)
+
+    def handle_document(self, chat_id: int, msg: dict) -> None:
+        """A file Ali sent: read it here, then answer using its content."""
+        from . import docs
+        doc = msg.get("document") or {}
+        name = doc.get("file_name") or "file"
+        caption = (msg.get("caption") or "").strip()
+        try:
+            data = self.download_file(doc["file_id"])
+        except Exception as exc:
+            self.send_text(chat_id, f"مش قادر أنزّل الملف: {exc}")
+            return
+        info = docs.extract(name, data)
+        if info["kind"] == "image":
+            import base64
+            try:
+                reply = self.app.run_vision(caption or "إيه اللي في الصورة دي؟",
+                                            [("image/jpeg", base64.b64encode(data).decode())])
+            except Exception as exc:
+                reply = f"مش قادر أشوف الصورة: {exc}"
+            return self.send_text(chat_id, reply)
+        if info["error"]:
+            return self.send_text(chat_id, f"قريت الملف {name} بس حصلت مشكلة: {info['error']}")
+        if not info["text"]:
+            return self.send_text(chat_id, f"الملف {name} مفيش فيه نص أقدر أقراه (يمكن صور ممسوحة).")
+        task = (f"علي بعتلك ملف اسمه {name} ({info['kind']}, {info['chars']} حرف). "
+                f"ده محتواه:\n\n{info['text'][:6000]}\n\n"
+                f"طلب علي: {caption or 'لخّص الملف وقول أهم النقط.'}")
+        self.run_and_reply(chat_id, task, want_voice=False)
 
     def run_and_reply(self, chat_id: int, task: str, want_voice: bool) -> None:
         self.api("sendChatAction", {"chat_id": chat_id, "action": "typing"})
