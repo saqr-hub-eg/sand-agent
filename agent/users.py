@@ -43,11 +43,17 @@ class Users:
         os.replace(tmp, self.path)
 
     # ------------------------------------------------------------------ core
+    @staticmethod
+    def _key(chat_id) -> str:
+        """Chat ids arrive as ints from Telegram and as words ("ali") from the web page."""
+        raw = str(chat_id).strip()
+        return str(int(raw)) if raw.lstrip("-").isdigit() else raw
+
     def is_admin(self, chat_id) -> bool:
-        return int(chat_id) in self.admin_ids
+        return self._key(chat_id) in {self._key(a) for a in self.admin_ids}
 
     def touch(self, chat_id, name: str = "") -> dict:
-        key = str(int(chat_id))
+        key = self._key(chat_id)
         rec = self.users.get(key)
         if rec is None:
             rec = {"first_seen": int(time.time()), "plan": "trial", "until": int(time.time()) + self.trial_seconds,
@@ -97,8 +103,7 @@ class Users:
         rec["until"] = base + int(days) * 86400
         rec["plan"] = plan
         self._save()
-        return {"chat_id": int(chat_id), "plan": plan, "until": rec["until"],
-                "days": days}
+        return {"chat_id": chat_id, "plan": plan, "until": rec["until"], "days": days}
 
     def extend_trial(self, chat_id, days: int = 3) -> dict:
         rec = self.touch(chat_id)
@@ -107,14 +112,14 @@ class Users:
         rec["until"] = base + int(days) * 86400
         rec["plan"] = "trial"
         self._save()
-        return {"chat_id": int(chat_id), "plan": "trial", "until": rec["until"], "days": days}
+        return {"chat_id": chat_id, "plan": "trial", "until": rec["until"], "days": days}
 
     def list_users(self, limit: int = 30) -> list:
         rows = sorted(self.users.items(), key=lambda kv: kv[1].get("first_seen", 0), reverse=True)
         out = []
         for key, rec in rows[:limit]:
             until = int(rec.get("until") or 0)
-            out.append({"chat_id": int(key), "plan": rec.get("plan"), "name": rec.get("name", ""),
+            out.append({"chat_id": key, "plan": rec.get("plan"), "name": rec.get("name", ""),
                         "days_left": max(0, (until - int(time.time()) + 86399) // 86400),
                         "used_today": rec.get("used_today", 0), "total": rec.get("total", 0)})
         return out
