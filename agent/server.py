@@ -51,6 +51,7 @@ class App:
         self.agent_llm = self._strong_llm() or self.llm
         self.token = os.environ.get("WEB_TOKEN", "").strip() or secrets.token_urlsafe(12)
         self.notifier = None
+        self._bot = None
         self.sync_info = {}
         try:
             from . import sync as _sync
@@ -169,6 +170,7 @@ class App:
             self.cfg.bot_token = tok
             from .telegram_bot import TelegramBot
             bot = TelegramBot(self.cfg, self)
+            self._bot = bot
             threading.Thread(target=bot.run_forever, name="telegram", daemon=True).start()
             self._bot_started = True
             print("[server] telegram polling started")
@@ -623,6 +625,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": str(exc)}, 400)
             info["text"] = info["text"][:400]
             return self._json(info)
+        if path == "/api/tg/selftest":
+            # Runs one synthetic message through the real bot path (same chat, same code).
+            try:
+                payload = json.loads(self._body() or b"{}")
+                text = payload.get("text") or "اختبار سرعة"
+                ids = sorted(self.app.cfg.allowed_chat_ids)
+                if not ids:
+                    return self._json({"error": "no allowed chat id configured"}, 400)
+                bot = getattr(self.app, "_bot", None)
+                if bot is None:
+                    return self._json({"error": "telegram bot is not running"}, 503)
+                started = time.time()
+                bot.handle({"chat": {"id": ids[0]}, "text": text})
+                return self._json({"ok": True, "seconds": round(time.time() - started, 2)})
+            except Exception as exc:
+                return self._json({"error": f"{type(exc).__name__}: {exc}"}, 500)
         if path == "/api/eval":
             if getattr(self.app, "eval_running", False):
                 return self._json({"running": True})
