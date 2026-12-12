@@ -326,12 +326,13 @@ def build_router(providers: dict) -> RouterLLM:
     entries = []
     groq = providers.get("groq") or {}
     if groq.get("key"):
-        entries.append({"name": "groq", "model": groq["model"], "policy": "free tier, no training opt-in",
+        entries.append({"name": "groq", "model": groq["model"], "base": "https://api.groq.com/openai/v1",
+                        "policy": "free tier, no training opt-in",
                         "llm": OpenAICompatLLM("https://api.groq.com/openai/v1", groq["key"],
                                                groq["model"], 0.3, label="groq")})
     orouter = providers.get("openrouter") or {}
     if orouter.get("key") and str(orouter.get("model", "")).endswith(":free"):
-        entries.append({"name": "openrouter", "model": orouter["model"],
+        entries.append({"name": "openrouter", "model": orouter["model"], "base": "https://openrouter.ai/api/v1",
                         "policy": "model pinned :free, allow_fallbacks=false, data_collection=deny",
                         "llm": OpenAICompatLLM("https://openrouter.ai/api/v1", orouter["key"],
                                                orouter["model"], 0.3, label="openrouter",
@@ -339,7 +340,8 @@ def build_router(providers: dict) -> RouterLLM:
                                                                         "data_collection": "deny"}})})
     cerebras = providers.get("cerebras") or {}
     if cerebras.get("key"):
-        entries.append({"name": "cerebras", "model": cerebras["model"], "policy": "free credits, no paid upgrade",
+        entries.append({"name": "cerebras", "model": cerebras["model"], "base": "https://api.cerebras.ai/v1",
+                        "policy": "free credits, no paid upgrade",
                         "llm": OpenAICompatLLM("https://api.cerebras.ai/v1", cerebras["key"],
                                                cerebras["model"], 0.3, label="cerebras")})
     if not entries:
