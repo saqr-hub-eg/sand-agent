@@ -228,6 +228,20 @@ class FallbackLLM(BaseLLM):
                 raise
         raise LLMError(f"every model failed; last: {last}") from None
 
+    def warm_up(self) -> str:
+        """Pick the first model that answers, so the user's first message never pays a dead one."""
+        for index in range(len(self.models)):
+            try:
+                getattr(self._client(index), "chat")(
+                    "أجب بكلمة واحدة.", [{"role": "user", "content": "قول: تمام"}], 0.0)
+                self._index = index
+                print(f"[llm] warm-up ok on {self.models[index]}")
+                return self.models[index]
+            except LLMError as exc:
+                print(f"[llm] warm-up skip {self.models[index]}: {str(exc)[:80]}")
+                continue
+        return ""
+
     def chat(self, system: str, messages: list, temperature: float = 0.25) -> str:
         return self._call("chat", system, messages, temperature)
 
