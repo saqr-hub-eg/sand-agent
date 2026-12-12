@@ -17,10 +17,11 @@ import uuid
 
 
 class TaskQueue:
-    def __init__(self, data_dir: str, runner):
+    def __init__(self, data_dir: str, runner, on_done=None):
         self.path = os.path.join(data_dir, "queue.json")
         os.makedirs(data_dir, exist_ok=True)
         self.runner = runner                      # runner(task_dict) -> result dict
+        self.on_done = on_done                    # on_done(task_dict) after it settles
         self.lock = threading.Lock()
         self._load()
         self._recover()
@@ -77,6 +78,11 @@ class TaskQueue:
             task["result"] = f"{type(exc).__name__}: {exc}"
         task["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
         self._save()
+        if callable(self.on_done):
+            try:
+                self.on_done(task)
+            except Exception as exc:
+                print(f"[queue] on_done failed: {type(exc).__name__}: {exc}")
 
     def get(self, task_id: str) -> dict | None:
         for task in self.tasks:
