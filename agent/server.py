@@ -516,17 +516,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"store_repo": self.app.cfg.store_repo,
                                "restore": self.app.sync_info,
                                "dirty": _sync.DIRTY.is_set()})
-        if path == "/api/doc/extract":
-            try:
-                payload = json.loads(self._body() or b"{}")
-                import base64 as _b64
-                from . import docs as _docs
-                info = _docs.extract(payload.get("name", "file"),
-                                     _b64.b64decode(payload.get("b64", "") or ""))
-            except Exception as exc:
-                return self._json({"error": str(exc)}, 400)
-            info["text"] = info["text"][:400]
-            return self._json(info)
         if path == "/api/eval":
             return self._json({"running": getattr(self.app, "eval_running", False),
                                "result": getattr(self.app, "eval_result", None)})
@@ -621,6 +610,17 @@ class Handler(BaseHTTPRequestHandler):
                 extra = self.app.start_telegram(value.strip())
             return self._json({"ok": True, "stored": res["stored"], "bot": extra,
                                "note": "اتخزن مشفر. القيمة مش هتظهر تاني."})
+        if path == "/api/doc/extract":
+            try:
+                payload = json.loads(self._body() or b"{}")
+                import base64 as _b64
+                from . import docs as _docs
+                info = _docs.extract(payload.get("name", "file"),
+                                     _b64.b64decode(payload.get("b64", "") or ""))
+            except Exception as exc:
+                return self._json({"error": str(exc)}, 400)
+            info["text"] = info["text"][:400]
+            return self._json(info)
         if path == "/api/eval":
             if getattr(self.app, "eval_running", False):
                 return self._json({"running": True})
