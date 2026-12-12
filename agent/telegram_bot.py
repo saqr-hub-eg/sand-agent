@@ -12,6 +12,7 @@ import urllib.request
 
 from . import voice
 from .config import Config
+from .llm import friendly_error
 
 API = "https://api.telegram.org/bot{token}/{method}"
 MAX_TEXT = 3900
@@ -450,7 +451,7 @@ class TelegramBot:
                 return self._finish(chat_id, message_id, fast, want_voice, epoch, started)
             result = self.app.run_task(str(chat_id), task, on_step=on_step)
         except Exception as exc:
-            return self._edit(chat_id, message_id, f"حصلت مشكلة: {exc}")
+            return self._edit(chat_id, message_id, friendly_error(exc))
         final_text = result["final"] or ""
         self._finish(chat_id, message_id, final_text, want_voice, epoch, started)
         for art in result["artifacts"][:4]:
