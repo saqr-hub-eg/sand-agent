@@ -645,6 +645,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"log": (bot.msg_log if bot else [])[-40:]})
         if path == "/api/users":
             return self._json({"users": self.app.users.list_users(50)})
+        if path == "/api/tg/status":
+            bot = getattr(self, "_bot", None)
+            return self._json({"polling": bool(self._bot_started),
+                               "offset": getattr(bot, "offset", 0),
+                               "handled_recent": len(getattr(bot, "_handled", []) or []),
+                               "log_rows": len(getattr(bot, "msg_log", []) or [])})
         if path == "/api/tg/owner":
             bot = getattr(self.app, "_bot", None)
             return self._json({"owner_chat_id": bot.owner_id() if bot else 0,
