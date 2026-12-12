@@ -18,6 +18,7 @@ from .config import Config
 from .memory import Memory
 from .queue import TaskQueue
 from .tool_library import ToolLibrary
+from .users import Users
 from .vault import Vault
 from .config import TELEGRAM_TOKEN_NAME
 from .vault import VaultError
@@ -79,6 +80,8 @@ class App:
         self.eval_result = None
         self.tts_cache: dict = {}
         self.memory = Memory(cfg.data_dir)
+        self._memories: dict = {}
+        self.users = Users(cfg.data_dir, admin_ids=cfg.allowed_chat_ids or set())
         self.lib = ToolLibrary(self.memory, cfg.data_dir)
         self.queue = TaskQueue(cfg.data_dir,
                                lambda task: self.run_task(task["chat"], task["text"]),
@@ -361,14 +364,43 @@ class App:
                 self.sessions[chat_id] = Session(chat_id)
             return self.sessions[chat_id]
 
+    def owner_chat_id(self) -> int:
+        bot = getattr(self, "_bot", None)
+        if bot is not None:
+            try:
+                oid = bot.owner_id()
+                if oid:
+                    self.users.admin_ids = {oid}
+                    return oid
+            except Exception:
+                pass
+        return 0
+
+    def memory_for(self, chat_id: str) -> Memory:
+        """Each chat gets its own memory folder; only the owner's chat uses Ali's."""
+        owner = self.owner_chat_id()
+        # the web session id "ali" is the owner too
+        scope = "ali" if (str(chat_id) == "ali" or (owner and str(chat_id) == str(owner))) else f"u{chat_id}"
+        with self.sessions_lock:
+            if scope not in self._memories:
+                self._memories[scope] = Memory(self.cfg.data_dir, scope)
+            return self._memories[scope]
+
+    def is_owner(self, chat_id: str) -> bool:
+        if str(chat_id) == "ali":
+            return True
+        owner = self.owner_chat_id()
+        return bool(owner and str(chat_id) == str(owner))
+
     def ctx(self, sess: Session) -> ToolContext:
         """A fresh tool context per task: two tasks running together must not share one browser."""
         return ToolContext(sandbox=Sandbox(self.cfg.sandbox_root, sess.chat_id),
                            allow_shell=self.cfg.allow_shell,
                            allow_browser=self.cfg.allow_browser,
                            tool_timeout=self.cfg.tool_timeout,
-                           memory=self.memory, lib=self.lib, vault=self.vault,
-                           llm=self.llm, data_dir=self.cfg.data_dir, notify=self.notify)
+                           memory=self.memory_for(sess.chat_id), lib=self.lib, vault=self.vault,
+                           llm=self.llm, data_dir=self.cfg.data_dir, notify=self.notify,
+                           is_owner=self.is_owner(sess.chat_id))
 
     def _context_prefix(self, sess: Session) -> str:
         if not sess.history:
@@ -387,6 +419,15 @@ class App:
             return {"ok": True, "final": privacy.REFUSAL, "steps": [], "artifacts": [],
                     "trace_path": "", "task_id": "blocked", "seconds": 0.0,
                     "provider": self.llm.name, "blocked": reason}
+        gate = self.users.check(chat_id)
+        if not gate.get("allowed"):
+            if gate.get("reason") == "daily_limit":
+                return {"ok": True, "final": f"وصلت لحد الرسايل النهاردة ({gate['limit']}). كلمني بكرة.",
+                        "steps": [], "artifacts": [], "trace_path": "", "task_id": "quota",
+                        "seconds": 0.0, "provider": "gate", "blocked": "daily_limit"}
+            return {"ok": True, "final": "تجربتك المجانية خلصت. لو عايز تكمّل، قولّي وأنا أوصّل الطلب.",
+                    "steps": [], "artifacts": [], "trace_path": "", "task_id": "trial",
+                    "seconds": 0.0, "provider": "gate", "blocked": "trial_over"}
         sess = self.session(chat_id)
         with self.task_slots:
             ctx = self.ctx(sess)
@@ -395,11 +436,12 @@ class App:
             loop = AgentLoop(self.agent_llm, ctx, max_steps=self.cfg.max_steps,
                              max_observation_chars=self.cfg.max_observation_chars,
                              on_step=on_step, task_label="web",
-                             extra_context=self.memory.context_for_task())
+                             extra_context=self.memory_for(chat_id).context_for_task())
             try:
                 result = loop.run(prefix + task)
             finally:
                 ctx.close()
+            self.users.spend(chat_id)
             with sess.lock:
                 sess.history.append({"role": "user", "text": task})
                 sess.history.append({"role": "assistant", "text": result["final"]})
@@ -552,6 +594,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"chat_model": {"provider": self.app.llm.name,
                                               "model": getattr(self.app.llm, "model", "")},
                                "task_router": desc})
+        if path == "/api/users":
+            return self._json({"users": self.app.users.list_users(50)})
         if path == "/api/tg/owner":
             bot = getattr(self.app, "_bot", None)
             return self._json({"owner_chat_id": bot.owner_id() if bot else 0,
@@ -649,6 +693,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": str(exc)}, 400)
             info["text"] = info["text"][:400]
             return self._json(info)
+        if path == "/api/users/activate":
+            try:
+                payload = json.loads(self._body() or b"{}")
+                chat_id = int(payload.get("chat_id") or 0)
+                days = int(payload.get("days") or 30)
+            except Exception:
+                return self._json({"error": "bad json"}, 400)
+            if not chat_id:
+                return self._json({"error": "chat_id is required"}, 400)
+            return self._json(self.app.users.activate(chat_id, days))
         if path == "/api/tg/owner":
             try:
                 payload = json.loads(self._body() or b"{}")
