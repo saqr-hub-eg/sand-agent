@@ -532,6 +532,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"chat_model": {"provider": self.app.llm.name,
                                               "model": getattr(self.app.llm, "model", "")},
                                "task_router": desc})
+        if path == "/api/tg/owner":
+            bot = getattr(self.app, "_bot", None)
+            return self._json({"owner_chat_id": bot.owner_id() if bot else 0,
+                               "has_owner": bool(bot and bot.owner_id())})
         if path == "/api/telegram":
             return self._json(self.app.telegram_info())
         if path in ("/camera", "/camera.html"):
@@ -625,6 +629,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": str(exc)}, 400)
             info["text"] = info["text"][:400]
             return self._json(info)
+        if path == "/api/tg/owner":
+            try:
+                payload = json.loads(self._body() or b"{}")
+                chat_id = int(payload.get("chat_id") or 0)
+            except Exception:
+                return self._json({"error": "bad json"}, 400)
+            bot = getattr(self.app, "_bot", None)
+            if not chat_id or bot is None:
+                return self._json({"error": "need chat_id and a running bot"}, 400)
+            return self._json(bot.set_owner(chat_id))
         if path == "/api/tg/selftest":
             # Runs one synthetic message through the real bot path (same chat, same code).
             try:
