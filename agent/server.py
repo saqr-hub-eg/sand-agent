@@ -86,6 +86,31 @@ class App:
         self._bot_lock = threading.Lock()
         self._bot_started = False
 
+    def keepalive(self, interval: int = 600) -> None:
+        """Ping our own public URL so the free instance never spins down.
+
+        Render's free plan sleeps a web service after ~15 minutes without inbound
+        traffic. Telegram long-polling is outbound, so a sleeping instance stops
+        answering Ali entirely until something hits the URL. This keeps it awake.
+        """
+
+        url = (self.cfg.public_url or "").rstrip("/") + "/health"
+        if not url.startswith("http"):
+            print("[keepalive] no public url, skipped")
+            return
+
+        def _loop():
+            while True:
+                try:
+                    with urllib.request.urlopen(url, timeout=25) as resp:
+                        resp.read(200)
+                except Exception as exc:
+                    print(f"[keepalive] {type(exc).__name__}: {exc}")
+                time.sleep(interval)
+
+        threading.Thread(target=_loop, name="keepalive", daemon=True).start()
+        print(f"[keepalive] every {interval}s -> {url}")
+
     def telegram_watchdog(self, interval: int = 60) -> None:
         """telegram_watchdog: start polling whenever a token becomes available."""
 
@@ -811,6 +836,7 @@ def serve(cfg: Config) -> int:
     print(f"[server] web link ready (token hidden): /?k={app.token[:3]}...{app.token[-2:]}")
     app.start_telegram()
     app.telegram_watchdog()
+    app.keepalive()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
