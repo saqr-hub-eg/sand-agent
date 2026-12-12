@@ -37,6 +37,7 @@ class TelegramBot:
         except Exception:
             pass
         self.offset = 0
+        self.last_poll = 0.0              # heartbeat: when getUpdates last came back
         self._handled: list = []          # last update ids already answered (kills repeats)
         self._poll_guard = threading.Lock()
         self._epoch = 0          # bumps on every incoming message
@@ -530,6 +531,7 @@ class TelegramBot:
             try:
                 res = self.api("getUpdates", {"offset": self.offset, "timeout": 25,
                                               "allowed_updates": ["message"]}, timeout=40)
+                self.last_poll = time.time()
                 if not res.get("ok"):
                     time.sleep(5)
                     continue
