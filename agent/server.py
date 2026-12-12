@@ -594,6 +594,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"chat_model": {"provider": self.app.llm.name,
                                               "model": getattr(self.app.llm, "model", "")},
                                "task_router": desc})
+        if path == "/api/tg/log":
+            bot = getattr(self.app, "_bot", None)
+            return self._json({"log": (bot.msg_log if bot else [])[-40:]})
         if path == "/api/users":
             return self._json({"users": self.app.users.list_users(50)})
         if path == "/api/tg/owner":
