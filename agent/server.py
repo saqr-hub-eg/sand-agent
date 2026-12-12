@@ -59,6 +59,12 @@ class App:
             print(f"[sync] restore failed: {type(exc).__name__}: {exc}")
         self.sessions: dict = {}
         self.sessions_lock = threading.Lock()
+        # Independent tasks run together; the cap keeps a free instance from melting.
+        try:
+            _slots = max(1, int(os.environ.get("MAX_PARALLEL_TASKS", "3") or 3))
+        except ValueError:
+            _slots = 3
+        self.task_slots = threading.Semaphore(_slots)
         self.tts_cache: dict = {}
         self.memory = Memory(cfg.data_dir)
         self.lib = ToolLibrary(self.memory, cfg.data_dir)
@@ -255,14 +261,13 @@ class App:
             return self.sessions[chat_id]
 
     def ctx(self, sess: Session) -> ToolContext:
-        if sess.ctx is None:
-            sess.ctx = ToolContext(sandbox=Sandbox(self.cfg.sandbox_root, sess.chat_id),
-                                   allow_shell=self.cfg.allow_shell,
-                                   allow_browser=self.cfg.allow_browser,
-                                   tool_timeout=self.cfg.tool_timeout,
-                                   memory=self.memory, lib=self.lib, vault=self.vault,
-                                   llm=self.llm, data_dir=self.cfg.data_dir, notify=self.notify)
-        return sess.ctx
+        """A fresh tool context per task: two tasks running together must not share one browser."""
+        return ToolContext(sandbox=Sandbox(self.cfg.sandbox_root, sess.chat_id),
+                           allow_shell=self.cfg.allow_shell,
+                           allow_browser=self.cfg.allow_browser,
+                           tool_timeout=self.cfg.tool_timeout,
+                           memory=self.memory, lib=self.lib, vault=self.vault,
+                           llm=self.llm, data_dir=self.cfg.data_dir, notify=self.notify)
 
     def _context_prefix(self, sess: Session) -> str:
         if not sess.history:
@@ -282,20 +287,22 @@ class App:
                     "trace_path": "", "task_id": "blocked", "seconds": 0.0,
                     "provider": self.llm.name, "blocked": reason}
         sess = self.session(chat_id)
-        with sess.lock:
+        with self.task_slots:
             ctx = self.ctx(sess)
+            with sess.lock:
+                prefix = self._context_prefix(sess)
             loop = AgentLoop(self.agent_llm, ctx, max_steps=self.cfg.max_steps,
                              max_observation_chars=self.cfg.max_observation_chars,
                              on_step=on_step, task_label="web",
                              extra_context=self.memory.context_for_task())
             try:
-                result = loop.run(self._context_prefix(sess) + task)
+                result = loop.run(prefix + task)
             finally:
                 ctx.close()
-                sess.ctx = None
-            sess.history.append({"role": "user", "text": task})
-            sess.history.append({"role": "assistant", "text": result["final"]})
-            sess.history = sess.history[-20:]
+            with sess.lock:
+                sess.history.append({"role": "user", "text": task})
+                sess.history.append({"role": "assistant", "text": result["final"]})
+                sess.history = sess.history[-20:]
             return result
 
     def run_vision(self, text: str, images: list, system: str = "") -> str:
