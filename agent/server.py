@@ -65,6 +65,8 @@ class App:
         except ValueError:
             _slots = 3
         self.task_slots = threading.Semaphore(_slots)
+        self.eval_running = False
+        self.eval_result = None
         self.tts_cache: dict = {}
         self.memory = Memory(cfg.data_dir)
         self.lib = ToolLibrary(self.memory, cfg.data_dir)
@@ -219,6 +221,37 @@ class App:
                                           "answered_by": getattr(self.agent_llm, "last_used", "")}
         except Exception as exc:
             out["checks"]["live_call"] = {"error": type(exc).__name__ + ": " + str(exc)[:200]}
+        return out
+
+    def eval_providers(self) -> dict:
+        """Run the 10 fixed tasks through every free provider and count passes."""
+        from .evaltasks import TASKS, score
+        entries = getattr(self.agent_llm, "entries", []) or []
+        if not entries:
+            out = {"error": "no free providers configured on this deployment"}
+            self.eval_result = out
+            return out
+        out = {"tasks": len(TASKS), "started": time.strftime("%Y-%m-%dT%H:%M:%S"), "providers": []}
+        for entry in entries:
+            row = {"provider": entry["name"], "model": entry["model"], "passed": 0, "seconds": [], "details": []}
+            for task in TASKS:
+                started = time.time()
+                try:
+                    answer = entry["llm"].chat("أجب باختصار وبدقة. متشرحش.",
+                                               [{"role": "user", "content": task["prompt"]}], 0.0)
+                    ok = score(answer, task)
+                except Exception as exc:
+                    answer, ok = "ERROR " + type(exc).__name__, False
+                row["seconds"].append(round(time.time() - started, 2))
+                row["passed"] += 1 if ok else 0
+                row["details"].append({"id": task["id"], "ok": ok, "s": row["seconds"][-1],
+                                       "answer": (answer or "")[:80]})
+            row["avg_seconds"] = round(sum(row["seconds"]) / max(1, len(row["seconds"])), 2)
+            out["providers"].append(row)
+        out["suggested_order"] = [p["provider"] for p in
+                                  sorted(out["providers"], key=lambda r: (-r["passed"], r["avg_seconds"]))]
+        out["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        self.eval_result = out
         return out
 
     def fast_reply(self, chat_id: str, text: str) -> str:
@@ -439,6 +472,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"store_repo": self.app.cfg.store_repo,
                                "restore": self.app.sync_info,
                                "dirty": _sync.DIRTY.is_set()})
+        if path == "/api/eval":
+            return self._json({"running": getattr(self.app, "eval_running", False),
+                               "result": getattr(self.app, "eval_result", None)})
         if path == "/api/router/verify":
             return self._json(self.app.verify_router())
         if path == "/api/router":
@@ -530,6 +566,19 @@ class Handler(BaseHTTPRequestHandler):
                 extra = self.app.start_telegram(value.strip())
             return self._json({"ok": True, "stored": res["stored"], "bot": extra,
                                "note": "اتخزن مشفر. القيمة مش هتظهر تاني."})
+        if path == "/api/eval":
+            if getattr(self.app, "eval_running", False):
+                return self._json({"running": True})
+            self.app.eval_running = True
+
+            def _eval():
+                try:
+                    self.app.eval_providers()
+                finally:
+                    self.app.eval_running = False
+
+            threading.Thread(target=_eval, daemon=True).start()
+            return self._json({"started": True})
         if path == "/api/voice":
             return self._voice()
         if path == "/api/vision":
