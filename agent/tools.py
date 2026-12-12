@@ -158,6 +158,7 @@ class ToolContext:
     llm: object = None
     data_dir: str = ""
     notify: object = None
+    is_owner: bool = True
 
     def note_artifact(self, rel_path: str, kind: str) -> None:
         if rel_path and rel_path not in [a["path"] for a in self.artifacts]:
@@ -742,9 +743,17 @@ READ_ONLY = {"web_search", "web_fetch", "browser_open", "browser_extract", "brow
              "fs_read", "fs_list"}
 
 
+# Tools that only the owner's chat may use: they touch his accounts, his secrets or the server.
+OWNER_ONLY = {"shell_run", "secret_list", "secret_use", "secret_delete", "account_new",
+              "account_update", "account_handoff", "account_list", "ask_owner", "make_tool",
+              "use_tool", "pronounce_fix", "dub", "web_serve"}
+
+
 def call_tool(ctx: ToolContext, name: str, args: dict) -> dict:
     global _CURRENT
     _CURRENT = ctx
+    if name in OWNER_ONLY and not getattr(ctx, "is_owner", True):
+        return {"error": "الأداة دي متاحة لصاحب الحساب بس. كمّل من غيرها أو قول للمستخدم إنها محتاجة صاحب الحساب."}
     fn = REGISTRY.get(name)
     if fn is None:
         return {"error": f"unknown tool '{name}'", "available": sorted(REGISTRY)}
